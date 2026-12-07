@@ -1,0 +1,58 @@
+# tcnical Play portal (https://play.tcnical.com)
+# Installed by deploy/install-portal.sh to /etc/systemd/system/tcnical-play.service
+#
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now tcnical-play
+#   journalctl -u tcnical-play -f
+#
+# The app listens on 127.0.0.1:3000 only; Newt (Pangolin) or a local reverse
+# proxy forwards play.tcnical.com to it.
+
+[Unit]
+Description=tcnical Play portal
+Documentation=file:///opt/tcnical-play/current/docs/RUNBOOK.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tcnical
+Group=tcnical
+WorkingDirectory=/opt/tcnical-play/current/server
+EnvironmentFile=/etc/tcnical-play/tcnical-play.env
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+# Exit code 78 = configuration error (placeholders left, bad values): do not restart-loop.
+RestartPreventExitStatus=78
+TimeoutStopSec=20
+UMask=0027
+
+# Database and nightly backups (DATABASE_PATH, DATABASE_BACKUP_DIR)
+StateDirectory=tcnical-play
+StateDirectoryMode=0750
+ReadWritePaths=/var/lib/tcnical-play /var/backups/tcnical-play
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

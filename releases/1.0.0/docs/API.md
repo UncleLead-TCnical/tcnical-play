@@ -1,0 +1,145 @@
+# HTTP API and Windows agent contract
+
+Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
+`{ "error": "CODE", "message": "user-facing text", "details"?: {...}, "plugin"?: "id" }`.
+
+## Conventions
+
+- **Auth:** HttpOnly cookie `tcnical_sid` set by the Google callback.
+- **CSRF:** every `POST/PUT/PATCH/DELETE` under `/api` (and `/auth/logout`)
+  must send `X-CSRF-Token: <csrfToken from GET /api/me>`. A cross-site
+  `Origin` header is refused (`403 BAD_ORIGIN`).
+- **Times:** UTC epoch milliseconds. Calendar days and quotas use `APP_TIMEZONE`.
+- **Roles:** `member` routes need an approved account; `/api/admin/*` needs an approved admin.
+- **Rate limits:** `RATE_LIMIT_MAX` per `RATE_LIMIT_WINDOW_SECONDS` per client;
+  stricter on sign-in, booking, connect and pairing (`429 RATE_LIMITED`).
+- **Realtime:** `GET /api/events` (Server-Sent Events).
+
+## Sign-in
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/auth/google?returnTo=/path` | redirects to Google (state + nonce + PKCE) |
+| GET | `/auth/google/callback` | Google redirect URI; on success redirects to `returnTo` (approved) or `/pending`; on failure to `/login?error=cancelled\|not_allowed\|state_mismatch\|expired\|login_failed` |
+| POST | `/auth/logout` | 204 |
+
+## Member API
+
+| Method | Path | Body / query | Result |
+|--------|------|--------------|--------|
+| GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
+| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes } }` |
+| PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` (`tcn-<name>`) once |
+| GET | `/api/notifications?unread=1` | – | `{ notifications }` |
+| POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
+| GET | `/api/plugins/manifest` | – | `{ plugins: [{ id, name, apiBase, adminTabs, fleetCardActions, sessionPanels, userMenuItems }] }` |
+| GET | `/api/events` | – | SSE: `hello`, `notification`, `pc_status`, `fleet`, `bookings`, `session`, `session_progress`, `plugins`; admins also `audit`, `session_admin` |
+| GET | `/api/pcs` | – | fleet: `{ id, slug, name, specs, ipAddress, status, powerState, currentSession, nextBooking, nextAvailableAt, … }` |
+| GET | `/api/pcs/:id` | – | one PC |
+| GET | `/api/bookings` | `from, to, pcId?, mine=1?, include=all?` (≤ 62 days) | `{ from, to, bookings }` (others' bookings show only the player name) |
+| POST | `/api/bookings` | `{ pcId, startsAt, endsAt, note? }` | `201 { booking }`; `409 BOOKING_OVERLAP / USER_BUSY / TOO_MANY_BOOKINGS / QUOTA_DAILY / QUOTA_WEEKLY`, `400 UNALIGNED / TOO_SHORT / TOO_LONG / IN_PAST / TOO_FAR` |
+| DELETE | `/api/bookings/:id` | – | cancel (owner before start; admin anytime) |
+| GET | `/api/sessions/current` | – | `{ sessions }` live sessions of the caller |
+| POST | `/api/sessions` | `{ bookingId }` | `202 { session }` status `provisioning`; progress via SSE |
+| POST | `/api/sessions/connect-now` | `{ pcId, minutes }` | `202 { booking, session }` instant booking + session |
+| GET | `/api/sessions/:id` | – | `{ session: { status, endsAt, secondsLeft, peerIp, pc, configAvailable, sunshinePaired, windowsUsername, … } }` |
+| GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
+| GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
+| POST | `/api/sessions/:id/pair` | `{ pin: "1234" }` | forwards the Moonlight PIN to Sunshine; `400 PIN_REJECTED`, max 5 attempts |
+| POST | `/api/sessions/:id/disconnect` | – | ends the session and revokes access; returns the session (`ended`, or `ending` while a retry is pending) |
+
+Session errors: `409 NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / PC_BOOKED_SOON / QUOTA_EXHAUSTED`, `503 POOL_EXHAUSTED`.
+
+## Admin API (`/api/admin`)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/overview` | KPIs (`activeSessions`, `onlinePcs`, `totalPcs`, `weeklyPlaytimeSeconds`, `pendingUsers`, `upcomingBookings`, `revocationsPending`, `sseConnections`) + fleet |
+| GET | `/users?status=` | users |
+| PATCH | `/users/:id` | `{ status?: pending\|approved\|disabled, role?: admin\|member }` (disabling signs the user out) |
+| POST | `/users/:id/sign-out` | end all of a user's logins |
+| GET/POST | `/allowlist` | list / add `{ email, role, note }` |
+| DELETE | `/allowlist/:email` | remove |
+| GET | `/pcs` | fleet with network, agent and Sunshine details |
+| POST | `/pcs` | Add PC: `{ slug, name, ipAddress (10.10.50.10-.99), macAddress, cpu?, gpu?, ramGb?, notes?, agentPort?, agentToken?, sunshinePort?, sunshineUsername?, sunshinePassword?, sunshineCertSha256?, firewallAlias? }` |
+| PATCH | `/pcs/:id` | edit / enable / disable (secrets write-only) |
+| DELETE | `/pcs/:id` | remove (refused during a session) |
+| POST | `/pcs/:id/rotate-agent-token` | new per-PC agent secret, shown once |
+| POST | `/pcs/:id/check` | live agent health + alias existence |
+| GET | `/sessions?status=` | sessions incl. revocation checkpoints |
+| POST | `/sessions/:id/revoke` | end now (`admin_revoke`) |
+| POST | `/sessions/:id/retry-revocation` | run pending revocation steps now |
+| POST | `/sessions/:id/shorten` | `{ endsAt }` |
+| POST | `/bookings` | book for a user `{ userId, pcId, startsAt, endsAt }` (no min/max/quota) |
+| GET | `/audit` | `limit, before, action (prefix), targetType, targetId, severity` |
+| GET | `/plugins` · POST `/plugins/:id/enable\|disable` | module states, runtime toggle |
+| GET | `/jobs` · POST `/jobs/:key/run` | scheduler status, run now |
+| GET | `/diagnostics` | redacted config, OPNsense reachability, migrations |
+
+## Module APIs
+
+**Wake-on-LAN & Power** (`/api/plugins/wol-power`)
+
+| Method | Path | Who |
+|--------|------|-----|
+| POST | `/pcs/:pcId/wake` | admin; members for a free PC or their booking within the hour |
+| POST | `/pcs/:pcId/shutdown` | admin, `{ delaySeconds?, force? }` |
+| POST | `/pcs/:pcId/restart` | admin |
+| POST | `/pcs/:pcId/cancel-shutdown` | admin |
+| GET | `/actions?pcId=` | admin, power history |
+| GET/PUT | `/pcs/:pcId/settings` | admin, `{ autoWake, autoShutdown, shutdownDelayMinutes }` (null = default) |
+
+**Playtime & Quota** (`/api/plugins/playtime-quota`)
+
+| Method | Path | Who |
+|--------|------|-----|
+| GET | `/me` | usage, limits, remaining, last 14 days |
+| GET | `/stats?days=7` | admin: per user, per PC, per day |
+| GET | `/policies` · PUT/DELETE `/policies/:userId` | admin: `{ enabled, dailyMinutes, weeklyMinutes }` (null = unlimited) |
+| GET/POST | `/bonuses` · DELETE `/bonuses/:id` | admin: `{ userId, day?, extraMinutes, reason? }` |
+| GET | `/users/:userId/usage` | admin |
+
+## Windows host agent contract (implemented in Phase 4: agent/agent.ps1)
+
+`http://<pc-ip>:47800`, reachable only from `BACKEND_SERVER_IP`.
+Every request carries:
+
+```
+X-Tcnical-Timestamp: <unix seconds>
+X-Tcnical-Nonce:     <random, single use>
+X-Tcnical-Signature: hex(HMAC-SHA256(secret, METHOD \n PATH \n TIMESTAMP \n NONCE \n hex(SHA256(body))))
+```
+
+The agent rejects skew beyond `AGENT_CLOCK_SKEW_SECONDS` (60 s) and reused
+nonces. `secret` is the PC's own token if one was set in the admin console,
+otherwise `AGENT_SHARED_SECRET`.
+
+| Method | Path | Body | Response |
+|--------|------|------|----------|
+| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown }` |
+| POST | `/session/prepare` | `{ sessionId, username, displayName }` | `{ ok, username, created }`: `New-LocalUser -FullName displayName`, member of `Users` |
+| POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff }` |
+| POST | `/sunshine/pair` | `{ sessionId, pin, clientName }` | `{ ok, clientUuid }`; Sunshine refusal → HTTP 4xx `{ ok: false, error: "PIN_REJECTED" }` |
+| POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all", clientUuid, clientName }` | `{ ok, removed }` |
+| POST | `/sunshine/close-app` | `{ sessionId }` | `{ ok }` |
+| POST | `/power/shutdown` | `{ delaySeconds, message }` | `{ ok, scheduledAt }` graceful `Stop-Computer` after a visible notice |
+| POST | `/power/restart` | `{ delaySeconds, message }` | `{ ok, scheduledAt }` |
+| POST | `/power/cancel` | `{}` | `{ ok, cancelled }` |
+
+Errors: HTTP 4xx/5xx with `{ ok: false, error, message }`.
+
+Notes on the Phase 4 implementation (details in [AGENT.md](AGENT.md)):
+
+- Requests are also refused unless they come from `BACKEND_SERVER_IP` (or
+  loopback): 403 `FORBIDDEN_SOURCE`. Signing failures are 401
+  (`MISSING_SIGNATURE`, `BAD_TIMESTAMP`, `BAD_NONCE`, `CLOCK_SKEW`,
+  `BAD_SIGNATURE`, `REPLAYED_NONCE`). There is no bearer-token mode.
+- `pendingShutdown` is `{ action: "shutdown"|"restart", scheduledAt }` or `null`;
+  `idleSeconds` is `null` when Windows does not report console input time.
+- `/session/prepare` may add `switched` (player's console session already up)
+  and `activeUser`; refusals are 409 `CONSOLE_BUSY`, `CONSOLE_NOT_READY`,
+  `USERNAME_TAKEN`, `USER_IS_ADMIN`, 503 `ADMIN_NOT_CONFIGURED`.
+- `/session/teardown` answers `{ ok: true, loggedOff: false, managed: false }`
+  for accounts the agent did not create.
+- Sunshine problems are 502 `SUNSHINE_UNREACHABLE`, `SUNSHINE_AUTH_FAILED` or
+  `SUNSHINE_ERROR`; only `PIN_REJECTED` stops the portal's direct fallback.

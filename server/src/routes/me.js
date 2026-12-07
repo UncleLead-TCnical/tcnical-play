@@ -1,0 +1,76 @@
+/**
+ * /api/me, /api/notifications, /api/plugins/manifest, /api/events (SSE)
+ */
+import { requireApproved, requireUser } from '../auth/plugin.js';
+import { toUserDto } from '../services/users.js';
+import { parse, z } from '../lib/validate.js';
+
+export default async function meRoutes(app, { config, services, registry }) {
+  const { users, notifier } = services;
+
+  app.get('/me', { preHandler: requireUser }, async (request) => {
+    const u = request.user;
+    return {
+      user: toUserDto(u),
+      csrfToken: request.httpSession.csrfToken,
+      needsDisplayName: !u.windows_display_name,
+      pendingApproval: u.status !== 'approved',
+      app: {
+        name: config.APP_NAME,
+        url: config.APP_URL,
+        timezone: config.APP_TIMEZONE,
+        booking: {
+          slotMinutes: config.BOOKING_SLOT_MINUTES,
+          minMinutes: config.BOOKING_MIN_MINUTES,
+          maxMinutes: config.BOOKING_MAX_MINUTES,
+          maxAdvanceDays: config.BOOKING_MAX_ADVANCE_DAYS,
+          noShowGraceMinutes: config.BOOKING_NO_SHOW_GRACE_MINUTES,
+        },
+        sessionWarningMinutes: config.SESSION_WARNING_MINUTES,
+      },
+    };
+  });
+
+  app.put('/me/display-name', { preHandler: requireApproved }, async (request) => {
+    const { displayName } = parse(z.object({ displayName: z.string().min(1).max(64) }), request.body);
+    return { user: users.setDisplayName(request.user.id, displayName) };
+  });
+
+  app.get('/notifications', { preHandler: requireUser }, async (request) => {
+    const unreadOnly = String(request.query?.unread ?? '') === '1';
+    return { notifications: notifier.list(request.user.id, { unreadOnly }) };
+  });
+
+  app.post('/notifications/read', { preHandler: requireUser }, async (request) => {
+    const { ids } = parse(z.object({ ids: z.array(z.coerce.number().int().positive()).max(200).optional() }), request.body);
+    return { updated: notifier.markRead(request.user.id, ids) };
+  });
+
+  app.get('/plugins/manifest', { preHandler: requireUser }, async (request) => ({
+    plugins: registry.manifest(request.user.role === 'admin' && request.user.status === 'approved' ? 'admin' : 'member'),
+  }));
+
+  // Server-Sent Events: fleet status, bookings, session progress, notifications.
+  app.get('/events', { preHandler: requireUser }, async (request, reply) => {
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    const send = (event, data) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    res.write('retry: 5000\n\n');
+    send('hello', { userId: request.user.id, at: Date.now() });
+    const unsubscribe = notifier.subscribe(request.user.id, request.user.role, send);
+    const ping = setInterval(() => res.write(`: ping ${Date.now()}\n\n`), 25_000);
+    ping.unref?.();
+    request.raw.on('close', () => {
+      clearInterval(ping);
+      unsubscribe();
+    });
+  });
+}

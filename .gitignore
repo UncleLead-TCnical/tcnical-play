@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets (never commit real values; .env.example is the template)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+agent/agent.config.local.json
+agent/agent.config.json
+agent/users.json
+
+# Databases & backups
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+backups/
+
+# Build output
+web/dist/
+dist/
+coverage/
+
+# Generated WireGuard configs
+*.conf
+!deploy/**/*.conf
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+.env
+*.db
+*.sqlite
+node_modules/

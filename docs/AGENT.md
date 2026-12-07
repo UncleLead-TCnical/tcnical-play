@@ -1,0 +1,149 @@
+# Windows host agent (Phase 4)
+
+Files in `agent/`, installed to `C:\ProgramData\TcnicalAgent` on each gaming PC:
+
+| File | Purpose |
+|------|---------|
+| `agent.ps1` | The agent: HMAC-signed HTTP listener on TCP 47800, run as SYSTEM by the scheduled task `\tcnical\TcnicalAgent`. Also `-Mode SelfTest`, `ConfigureAdminAutoLogon`, `ClearAutoLogon`, `ProtectConfig`. |
+| `agent.config.example.json` | Template with `YOUR_*` placeholders. The installer turns it into `agent.config.json` and encrypts every secret with DPAPI (`dpapi:...`, LocalMachine scope). |
+| `users.example.json` | Shape of `users.json`, which the agent writes itself: one entry per player account it created, with its generated password (DPAPI). |
+| `setup-firewall.ps1` | Windows Defender Firewall lock-down and persistent peer-pool routes (NETWORK.md 3.4, 5.6). |
+| `install-agent.ps1` | Unattended installer, verification and `-Uninstall`. |
+
+Everything is Windows PowerShell 5.1 compatible and pure ASCII. Nothing in
+these scripts contacts OPNsense or any other machine; the portal calls the
+agent, never the other way round.
+
+## Authentication: HMAC, not a bearer token
+
+Every request carries `X-Tcnical-Timestamp`, `X-Tcnical-Nonce` and
+`X-Tcnical-Signature = hex(HMAC-SHA256(secret, METHOD\nPATH\nTIMESTAMP\nNONCE\nhex(SHA256(body))))`,
+exactly as `server/src/adapters/agent.js` sends them. The agent also rejects:
+
+- source addresses other than `allowedRemoteAddresses` (the portal) and loopback (403)
+- clock skew over `clockSkewSeconds` (60 s) and reused nonces (401)
+- bodies over 16 KB (413)
+
+A static bearer token was considered and rejected: the agent port is plain
+HTTP on the VLAN, so a bearer token would cross the wire in clear text and
+could be replayed by anyone who sees one request. With HMAC the secret never
+leaves the portal and each signature is valid once, for one method, path and
+body. The secret is `AGENT_SHARED_SECRET` or the PC's own token from
+Admin > PC Fleet > Rotate token.
+
+`server/test/agent-contract.test.js` keeps the two sides in step: same
+routes, documented fields, and HMAC test vectors that `agent.ps1 -Mode
+SelfTest` re-checks on the PC.
+
+## Accounts and session switching
+
+| Account | Role |
+|---------|------|
+| `ptadmin` (configurable) | Local administrator and "parking" account. Winlogon auto-logs it on (`AutoAdminLogon`, `ForceAutoLogon`; password in the LSA secret `DefaultPassword`, never in the registry) and `\tcnical\TcnicalLockAdmin` locks it 3 s later. Idle PCs therefore show the lock screen. |
+| players (`alex`, ...) | Standard local users (group `Users` only) created on first launch with the display name chosen in the portal. Random 24-character password generated and kept by the agent; the portal never sends or sees passwords. Disabled between sessions (`session.disableUsersBetweenSessions`). |
+
+`/session/prepare` (portal timeout 30 s):
+
+1. Validate `username` (`^[a-z][a-z0-9]{0,19}$`, not reserved, not an
+   administrator, not an existing account the agent did not create).
+2. Create the account (`New-LocalUser -FullName displayName`, `Users` group)
+   or refresh it (display name, password, enable).
+3. Point auto-logon at the player, log the console session off. Winlogon
+   signs the player in on the console, which Sunshine streams.
+4. Wait up to `switchWaitSeconds` (20 s) for the player's session, then point
+   auto-logon back at `ptadmin`. First sign-ins can take longer (profile
+   creation); the agent finishes step 4 in the background and the response
+   says `switched: false`.
+
+Refusals: `CONSOLE_BUSY` (someone not managed by the agent is signed in
+locally), `CONSOLE_NOT_READY` (nobody signed in and no disconnected
+`ptadmin` session to reattach; restart the PC once), `USERNAME_TAKEN`,
+`USER_IS_ADMIN`, `ADMIN_NOT_CONFIGURED`.
+
+`/session/teardown` points auto-logon at `ptadmin`, logs off every session of
+the player, disables the account and makes sure the returning `ptadmin`
+session gets locked (logon task, with the agent as a fallback for two
+minutes). Unknown users are ignored (`managed: false`), so the agent never
+logs off accounts it does not own.
+
+## Sunshine
+
+The agent calls Sunshine on `https://localhost:47990` with Basic auth,
+TLS 1.2 + 1.3 (`[Net.ServicePointManager]::SecurityProtocol`). The
+self-signed certificate is accepted only on loopback, or pinned with
+`sunshine.certSha256`.
+
+- `/sunshine/pair`: `POST /api/pin {pin, name}`, then finds the new client's
+  uuid in `/api/clients/list`. Refusal: HTTP 400 `PIN_REJECTED`.
+- `/sunshine/unpair`: `session-client` removes the session's client (by uuid,
+  else by name) and, with `removeStaleClients`, any other leftover
+  `tcnical-*` client. `all` calls `/api/clients/unpair-all`. Your own
+  non-`tcnical-` Moonlight clients are kept in `session-client` mode.
+- `/sunshine/close-app`: `POST /api/apps/close`.
+- Sunshine unreachable or wrong credentials: HTTP 502 (`SUNSHINE_UNREACHABLE`,
+  `SUNSHINE_AUTH_FAILED`), so the portal falls back to calling Sunshine
+  directly when `SUNSHINE_REVOKE_VIA=agent-then-direct`.
+
+## Power
+
+`/power/shutdown` and `/power/restart` schedule the action inside the agent,
+show a notice in every session (`msg.exe`, Pro/Enterprise), and run
+`Stop-Computer -Force` / `Restart-Computer -Force` when the delay ends.
+`/power/cancel` clears it. `GET /health` reports the pending action as
+`pendingShutdown: { action, scheduledAt }` (or `null`).
+
+## Firewall (`setup-firewall.ps1`)
+
+All rules sit in the group `tcnical Play`, profile Any. Windows Firewall
+block rules win over allow rules, so the blocks are written as "everyone
+except": this also neutralises Sunshine's own allow-from-anywhere rules.
+
+| Traffic | From | Result |
+|---------|------|--------|
+| TCP 47800 (agent) | portal | allow |
+| TCP 47990 (Sunshine API) | portal | allow (direct revoke fallback; `-NoBackendSunshineApi` closes it) |
+| TCP 47984, 47989, 48010 / UDP 47998-48000, 48002, 48010 | peer pool .100-.250 | allow |
+| agent / API ports | anyone else | block |
+| stream ports | anyone else | block |
+| any other port | peer pool or portal | block |
+| anything | other private, CGNAT and link-local hosts (other PCs .2-.99, other subnets) | block in and out |
+| TCP/UDP | IPv6 link-local / ULA | block in and out (DHCPv6, DNS kept) |
+| outbound multicast | this PC | block (`-AllowMulticast` to keep) |
+
+It also adds nine persistent routes (`.100/30` ... `.250/32`) via
+`10.10.50.1`, and sets every profile to enabled with default inbound Block.
+`-ExtraOutboundHosts` lets the PC reach an internal DNS server that is not
+the gateway. `-Remove` undoes everything.
+
+## Install, verify, uninstall
+
+Run on the PC in an elevated 64-bit Windows PowerShell, from the folder with
+the four files (Phase 5's runbook has the full sequence):
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+$admin = Read-Host 'ptadmin password' -AsSecureString
+$sun   = Read-Host 'Sunshine password' -AsSecureString
+$sec   = Read-Host 'Agent secret (AGENT_SHARED_SECRET)' -AsSecureString
+.\install-agent.ps1 -BackendIp YOUR_BACKEND_SERVER_IP -AgentSecret $sec `
+    -SunshineUsername YOUR_SUNSHINE_USERNAME -SunshinePassword $sun -AdminPassword $admin
+Restart-Computer
+```
+
+Verification after the restart:
+
+```powershell
+& 'C:\ProgramData\TcnicalAgent\agent.ps1' -Mode SelfTest   # every line PASS
+Get-ScheduledTask -TaskPath \tcnical\ | Format-Table TaskName, State
+Get-Content C:\ProgramData\TcnicalAgent\logs\agent.log -Tail 20
+```
+
+From the portal server (`401` proves the port is reachable and signing is enforced):
+
+```bash
+curl -s http://10.10.50.10:47800/health   # {"ok":false,"error":"MISSING_SIGNATURE",...}
+```
+
+Then Admin > PC Fleet > Check in the portal shows the agent online.
+
+Uninstall: `.\install-agent.ps1 -Uninstall [-RemovePlayerAccounts] [-KeepData]`.

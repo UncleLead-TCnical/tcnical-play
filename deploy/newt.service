@@ -1,0 +1,29 @@
+# Newt: Pangolin site connector, run on the portal server itself so the
+# Pangolin resource target is http://127.0.0.1:3000 (TRUST_PROXY=loopback).
+# Copy to /etc/systemd/system/newt.service. Credentials go in
+# /etc/newt/newt.env (chmod 600), never in this file:
+#
+#   NEWT_ID=YOUR_NEWT_SITE_ID
+#   NEWT_SECRET=YOUR_NEWT_SITE_SECRET
+#   PANGOLIN_ENDPOINT=https://YOUR_PANGOLIN_DASHBOARD_HOST
+#
+# Source: https://docs.pangolin.net/manage/sites/install-newt
+
+[Unit]
+Description=Newt (Pangolin site connector)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/newt/newt.env
+ExecStart=/usr/local/bin/newt
+Restart=always
+RestartSec=2
+UMask=0077
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
