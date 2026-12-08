@@ -157,23 +157,23 @@ test('session lifecycle: connect now -> config/QR -> pair -> disconnect revokes 
   const s = (await kid.req('GET', `/api/sessions/${sid}`)).json().session;
   assert.equal(s.status, 'active');
   assert.equal(s.peerIp, '10.10.50.100');
-  assert.equal(s.windowsUsername, 'tcn-alex');
+  assert.equal(s.windowsUsername, 'alex');
   assert.deepEqual([...t.opnsense.aliases.get('tcn_pc_pc10')], ['10.10.50.100']);
   assert.equal(t.opnsense.peers.size, 1);
   const peer = [...t.opnsense.peers.values()][0];
   assert.equal(peer.name, `tcnical-s${sid}-pc10`);
   assert.equal(peer.tunnelAddress, '10.10.50.100/32');
-  assert.equal(t.agent.users.get('tcn-alex'), 'Alex');
+  assert.equal(t.agent.users.get('alex'), 'Alex');
 
   const cfg = (await kid.req('GET', `/api/sessions/${sid}/config`)).json();
-  assert.equal(cfg.fileName, 'tcnical-session-pc10.conf');
+  assert.equal(cfg.fileName, `alex${s.id}.conf`);
   assert.match(cfg.config, /Address = 10\.10\.50\.100\/32/);
-  assert.match(cfg.config, /AllowedIPs = 10\.10\.50\.10\/32/);
+  assert.match(cfg.config, /AllowedIPs = 0\.0\.0\.0\/0, ::\/0\n/);
   assert.match(cfg.config, /Endpoint = YOUR_WG_PUBLIC_ENDPOINT:51821/);
   assert.match(cfg.config, /PresharedKey = /);
   assert.match(cfg.qrSvg, /^<svg/);
   const dl = await kid.req('GET', `/api/sessions/${sid}/config/download`);
-  assert.match(dl.headers['content-disposition'], /tcnical-session-pc10\.conf/);
+  assert.match(dl.headers['content-disposition'], new RegExp(`alex${s.id}\\.conf`));
 
   const fleet = (await kid.req('GET', '/api/pcs')).json().pcs[0];
   assert.equal(fleet.status, 'in_session');
@@ -224,6 +224,16 @@ test('first launch: a session needs the Windows display name', async () => {
   assert.equal(r.json().error, 'NEEDS_DISPLAY_NAME');
   const bad = await kid.req('PUT', '/api/me/display-name', { displayName: '<script>' });
   assert.equal(bad.statusCode, 400);
+  await t.app.close();
+});
+
+test('Windows usernames match the host agent rule and never collide', async () => {
+  const { t } = await setup();
+  const ids = ['a@example.com', 'b@example.com', 'c@example.com', 'd@example.com', 'e@example.com'].map((email) =>
+    Number(t.db.prepare("INSERT INTO users (email, name, role, status, created_at, updated_at) VALUES (?, 'x', 'member', 'approved', 0, 0)").run(email).lastInsertRowid));
+  const names = ['Alex Müller', 'alex', 'Al', 'Admin', '42 Bob'].map((n, i) => t.services.users.setDisplayName(ids[i], n).windowsUsername);
+  assert.deepEqual(names, ['alex', 'alex2', 'alplayer', 'admin2', 'player']);
+  for (const n of names) assert.match(n, /^[a-z][a-z0-9]{2,19}$/);
   await t.app.close();
 });
 

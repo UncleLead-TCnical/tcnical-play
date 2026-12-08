@@ -54,6 +54,13 @@ const csv = z
   );
 
 const ipv4 = z.string().refine(isIPv4, { message: 'Must be an IPv4 address' });
+
+function isAllowedIpsCidr(entry) {
+  const [ip, bits, extra] = entry.split('/');
+  if (extra !== undefined || bits === undefined || !/^\d{1,3}$/.test(bits)) return false;
+  if (isIPv4(ip)) return Number(bits) <= 32;
+  return /^[0-9a-f:]+$/i.test(ip) && ip.includes(':') && Number(bits) <= 128;
+}
 const optionalString = z
   .string()
   .optional()
@@ -122,6 +129,16 @@ export const configSchema = z.object({
   WG_PEER_POOL_START: ipv4.default('10.10.50.100'),
   WG_PEER_POOL_END: ipv4.default('10.10.50.250'),
   WG_CLIENT_DNS: optionalString,
+  // full = AllowedIPs 0.0.0.0/0, ::/0; split = gateway + booked PC only.
+  WG_TUNNEL_MODE: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim().toLowerCase() : 'full'))
+    .pipe(z.enum(['full', 'split'])),
+  // Optional explicit AllowedIPs list (comma separated CIDRs); overrides WG_TUNNEL_MODE.
+  WG_CLIENT_ALLOWED_IPS: csv.refine((list) => list.every(isAllowedIpsCidr), {
+    message: 'Each entry must be an IPv4 or IPv6 CIDR, e.g. 10.10.50.10/32 or ::/0',
+  }),
   WG_CLIENT_MTU: int(1420, 1280, 1500),
   WG_PERSISTENT_KEEPALIVE: int(25, 0, 3600),
   WG_USE_PRESHARED_KEY: bool(true),

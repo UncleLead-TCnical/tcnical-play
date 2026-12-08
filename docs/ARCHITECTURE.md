@@ -253,7 +253,7 @@ Built-in modules (Phase 2/3):
 |--------|---------|
 | Stranger signs in | Google OIDC + allowlist/approval gate; `disabled` users' sessions deleted immediately |
 | Session theft / CSRF | `HttpOnly`, `Secure`, `SameSite=Lax` cookie; per-session CSRF token on every state-changing request; strict `Origin` check against `APP_URL` |
-| VPN peer roams the LAN | per-PC alias rule, block to all private nets and the firewall, no internet via tunnel, `/32` peers, split-tunnel client config |
+| VPN peer roams the LAN | per-PC alias rule, block to all private nets and the firewall, `/32` peers; internet via tunnel only in `WG_TUNNEL_MODE=full` (rule `wg_play` → `!PrivateNetworks`), `split` keeps the client config to gateway + PC |
 | Access outlives the booking | sweep job + idempotent revocation with retries; IP stays reserved until confirmed; orphan scan |
 | Leaked `.conf` after session | peer deleted at revocation; private key wiped from DB; PSK per session |
 | Lateral movement between PCs | Windows Firewall rules from `setup-firewall.ps1`; optional switch port isolation |

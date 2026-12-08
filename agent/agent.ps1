@@ -932,7 +932,7 @@ function Invoke-TcnSessionPrepare {
         Write-TcnLog 'info' ("Created local player account '{0}' for session {1}." -f $username, $sessionId)
     } else {
         Set-LocalUser -Name $username -Password $secure -FullName $displayName -Description $script:ManagedDescription `
-            -PasswordNeverExpires $true -UserMayNotChangePassword $true
+            -PasswordNeverExpires $true -UserMayChangePassword $false
         if (-not $local.Enabled) { Enable-LocalUser -Name $username }
     }
     Add-TcnGroupMember -Sid 'S-1-5-32-545' -UserName $username

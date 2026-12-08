@@ -196,9 +196,10 @@ describe('misc', () => {
   });
 
   test('Windows username preview mirrors the server stem rules', () => {
-    expect(previewUsername('Alex')).toBe('tcn-alex');
-    expect(previewUsername('Zoë Anne')).toBe('tcn-zoe');
-    expect(previewUsername('42')).toBe('tcn-player');
-    expect(previewUsername('Maximiliansuperlong')).toBe('tcn-maximiliansu');
+    expect(previewUsername('Alex')).toBe('alex');
+    expect(previewUsername('Zoë Anne')).toBe('zoe');
+    expect(previewUsername('42')).toBe('player');
+    expect(previewUsername('Maximiliansuperlong')).toBe('maximiliansu');
+    expect(previewUsername('Al')).toBe('alplayer');
   });
 });

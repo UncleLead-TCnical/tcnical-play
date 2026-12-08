@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { OpnsenseAdapter } from '../src/adapters/opnsense.js';
 import { SunshineAdapter } from '../src/adapters/sunshine.js';
 import { AgentAdapter } from '../src/adapters/agent.js';
-import { buildClientConfig } from '../src/adapters/wireguardConfig.js';
+import { buildClientConfig, buildTunnelName, configFileName } from '../src/adapters/wireguardConfig.js';
 import { loadConfig } from '../src/core/config.js';
 import { verifyAgentSignature } from '../src/core/crypto.js';
 import { dayKey, splitByDay, startOfDay, startOfWeek, zonedTimeToUtc } from '../src/lib/time.js';
@@ -83,10 +83,10 @@ test('Sunshine: revoke closes the app, then unpairs by uuid or by name', async (
 });
 
 test('Agent: requests are HMAC-signed over method, path and body', async () => {
-  const { calls, request } = recorder([{ ok: true, username: 'tcn-alex', created: true }]);
+  const { calls, request } = recorder([{ ok: true, username: 'alex', created: true }]);
   const a = new AgentAdapter({ config, request });
   const pc = { slug: 'pc10', ip_address: '10.10.50.10', agent_port: 47800, agent_token_enc: null };
-  await a.prepareSession(pc, { sessionId: 1, username: 'tcn-alex', displayName: 'Alex' });
+  await a.prepareSession(pc, { sessionId: 1, username: 'alex', displayName: 'Alex' });
   const c = calls[0];
   assert.equal(c.url, 'http://10.10.50.10:47800/session/prepare');
   const headers = Object.fromEntries(Object.entries(c.headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -95,12 +95,39 @@ test('Agent: requests are HMAC-signed over method, path and body', async () => {
   await assert.rejects(new AgentAdapter({ config, request: r2 }).health(pc), /boom/);
 });
 
-test('WireGuard client config is split-tunnel to the booked PC only', () => {
-  const text = buildClientConfig({ privateKey: 'PRIV', presharedKey: 'PSK', address: '10.10.50.101', pcIp: '10.10.50.11', config, meta: { sessionId: 9, pcName: 'PC 2', endsAt: 0 } });
-  assert.match(text, /\[Interface\]\nPrivateKey = PRIV\nAddress = 10\.10\.50\.101\/32/);
-  assert.match(text, /AllowedIPs = 10\.10\.50\.11\/32\n/);
-  assert.doesNotMatch(text, /0\.0\.0\.0\/0/);
+const wgArgs = (cfg) => ({ privateKey: 'PRIV', presharedKey: 'PSK', address: '10.10.50.101', pcIp: '10.10.50.11', config: cfg, meta: { sessionId: 9, pcName: 'PC 2', endsAt: 0 } });
+const wgConfig = (env) => loadConfig({ env: validEnv({ OPNSENSE_URL: 'https://10.10.10.1', OPNSENSE_WG_SERVER_UUID: 'srv-uuid', AGENT_SHARED_SECRET: 'shh', ...env }) });
+
+test('WireGuard client config defaults to a full tunnel with MTU and keepalive', () => {
+  const text = buildClientConfig(wgArgs(config));
+  assert.match(text, /\[Interface\]\nPrivateKey = PRIV\nAddress = 10\.10\.50\.101\/32\nMTU = 1420\n/);
+  assert.match(text, /PresharedKey = PSK\nAllowedIPs = 0\.0\.0\.0\/0, ::\/0\n/);
+  assert.match(text, /PersistentKeepalive = 25\n$/);
   assert.doesNotMatch(text, /DNS =/);
+});
+
+test('WireGuard split tunnel, explicit AllowedIPs, DNS and keepalive 0', () => {
+  const split = buildClientConfig(wgArgs(wgConfig({ WG_TUNNEL_MODE: 'split' })));
+  assert.match(split, /AllowedIPs = 10\.10\.50\.1\/32, 10\.10\.50\.11\/32\n/);
+  assert.doesNotMatch(split, /0\.0\.0\.0\/0/);
+  const custom = buildClientConfig(wgArgs(wgConfig({ WG_TUNNEL_MODE: 'split', WG_CLIENT_ALLOWED_IPS: '10.10.50.0/24, fd00::/8', WG_CLIENT_DNS: '10.10.50.1', WG_PERSISTENT_KEEPALIVE: '0', WG_CLIENT_MTU: '1380' })));
+  assert.match(custom, /AllowedIPs = 10\.10\.50\.0\/24, fd00::\/8\n/);
+  assert.match(custom, /DNS = 10\.10\.50\.1\nMTU = 1380\n/);
+  assert.doesNotMatch(custom, /PersistentKeepalive/);
+  assert.throws(() => wgConfig({ WG_TUNNEL_MODE: 'everything' }));
+  assert.throws(() => wgConfig({ WG_CLIENT_ALLOWED_IPS: '10.10.50.10' }));
+});
+
+test('WireGuard tunnel/file names are short, space-free and keep the session id', () => {
+  assert.equal(configFileName({ username: 'unclelead', sessionId: 9901, pcSlug: 'pc1' }), 'unclelead9901.conf');
+  assert.equal(buildTunnelName({ username: 'averyveryverylongname', sessionId: 123456 }), 'averyvery123456');
+  assert.equal(buildTunnelName({ username: 'averyveryverylongname', sessionId: 123456 }).length, 15);
+  assert.equal(buildTunnelName({ username: 'Tcn-Alex O', sessionId: 7 }), 'tcnalexo7');
+  assert.equal(buildTunnelName({ username: null, sessionId: 3, pcSlug: 'pc-10' }), 'pc103');
+  assert.equal(buildTunnelName({ username: '42', sessionId: 3 }), 't423');
+  for (const n of ['a', 'abcdefghijklmnopqrstu', '']) {
+    assert.match(buildTunnelName({ username: n, sessionId: 99999 }), /^[a-z][a-z0-9]{1,14}$/);
+  }
 });
 
 test('time zone helpers handle DST and midnight splits', () => {

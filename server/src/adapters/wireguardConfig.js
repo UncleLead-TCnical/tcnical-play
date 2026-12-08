@@ -1,14 +1,49 @@
 /**
- * Builds the per-session WireGuard client file (tcnical-session-<pc>.conf)
- * and its QR code. Split tunnel: AllowedIPs is ONLY the booked PC's /32, so
- * the family member's normal internet traffic never enters the tunnel.
+ * Builds the per-session WireGuard client file and its QR code.
+ *
+ * File/tunnel name: short and space-free, "<username><sessionId>.conf"
+ * (e.g. "unclelead12.conf"), at most 15 characters before ".conf" so it is a
+ * valid interface name for every WireGuard client (Linux IFNAMSIZ is 16).
+ *
+ * AllowedIPs (WG_TUNNEL_MODE):
+ *   full  -> 0.0.0.0/0, ::/0                 (all client traffic via the tunnel;
+ *                                             OPNsense must allow wg_play -> internet)
+ *   split -> <WG_GATEWAY>/32, <booked PC>/32 (only the PC and gateway)
+ * WG_CLIENT_ALLOWED_IPS, when set, overrides both.
  */
 import QRCode from 'qrcode';
+
+export const TUNNEL_NAME_MAX = 15;
+
+const clean = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * "<username><sessionId>", trimmed to 15 chars. The username is shortened
+ * first so the session id (which keeps names unique) always survives.
+ */
+export function buildTunnelName({ username, sessionId, pcSlug } = {}) {
+  const sid = clean(sessionId).slice(0, TUNNEL_NAME_MAX - 1);
+  const user = clean(username) || clean(pcSlug) || 'tcnical';
+  const stem = /^[a-z]/.test(user) ? user : `t${user}`;
+  return `${stem.slice(0, TUNNEL_NAME_MAX - sid.length)}${sid}`;
+}
+
+/** e.g. "unclelead12.conf" */
+export function configFileName(opts) {
+  return `${buildTunnelName(opts)}.conf`;
+}
+
+/** AllowedIPs line value for a session on the PC at pcIp. */
+export function clientAllowedIps(config, pcIp) {
+  if (config.WG_CLIENT_ALLOWED_IPS?.length) return config.WG_CLIENT_ALLOWED_IPS.join(', ');
+  if (config.WG_TUNNEL_MODE === 'split') return `${config.WG_GATEWAY}/32, ${pcIp}/32`;
+  return '0.0.0.0/0, ::/0';
+}
 
 /**
  * @param {object} p
  * @param {string} p.privateKey client private key (base64)
- * @param {string} p.address    peer address, e.g. 10.10.50.105
+ * @param {string} p.address    peer address, e.g. 10.10.50.129
  * @param {string} p.pcIp       booked PC, e.g. 10.10.50.10
  * @param {string} [p.presharedKey]
  * @param {object} p.config     loadConfig() result
@@ -27,16 +62,11 @@ export function buildClientConfig({ privateKey, address, pcIp, presharedKey, con
     '[Peer]',
     `PublicKey = ${config.WG_SERVER_PUBLIC_KEY}`,
     presharedKey ? `PresharedKey = ${presharedKey}` : null,
-    `AllowedIPs = ${pcIp}/32`,
+    `AllowedIPs = ${clientAllowedIps(config, pcIp)}`,
     `Endpoint = ${config.derived.wgEndpoint}`,
     config.WG_PERSISTENT_KEEPALIVE > 0 ? `PersistentKeepalive = ${config.WG_PERSISTENT_KEEPALIVE}` : null,
   ];
   return `${lines.filter((l) => l !== null).join('\n')}\n`;
-}
-
-/** "tcnical-session-pc10.conf" */
-export function configFileName(pcSlug) {
-  return `tcnical-session-${pcSlug}.conf`;
 }
 
 /** QR code as an SVG string (WireGuard mobile apps scan this). */

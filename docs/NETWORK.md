@@ -104,8 +104,12 @@ enough; together they survive one mistake.
 
 Alex's laptop gets peer `10.10.50.105` for a session on PC `10.10.50.10`.
 
-1. Laptop → `10.10.50.10:47989` goes into the tunnel
-   (client `AllowedIPs = 10.10.50.10/32`, nothing else).
+1. Laptop → `10.10.50.10:47989` goes into the tunnel. Client `AllowedIPs`
+   follows `WG_TUNNEL_MODE`: `full` (default) = `0.0.0.0/0, ::/0`, so all of the
+   laptop's traffic uses the tunnel and OPNsense must pass `wg_play` → internet
+   (never to private networks); `split` = `10.10.50.1/32, 10.10.50.10/32` only.
+   `WG_CLIENT_ALLOWED_IPS` overrides both. The client file is named
+   `<windows username><session id>.conf` (max 15 characters, no spaces).
 2. OPNsense decrypts it on the WireGuard interface. The filter matches
    *source in alias `tcn_pc_pc10`, destination `10.10.50.10`, port in
    `TCN_STREAM_PORTS`* and passes it; the state is created.

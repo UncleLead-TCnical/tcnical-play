@@ -51,7 +51,7 @@ describe('sign-in screens', () => {
     const input = screen.getByLabelText(/display name/i);
     expect(input.value).toBe('Sam');
     fireEvent.change(input, { target: { value: 'Sammy J' } });
-    expect(screen.getByText('tcn-sammy')).toBeTruthy();
+    expect(screen.getByText('sammy')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() => expect(refreshMe).toHaveBeenCalled());
     expect(api.calls.find((c) => c.method === 'PUT').body).toEqual({ displayName: 'Sammy J' });
@@ -127,7 +127,7 @@ describe('session modal', () => {
     configFileName: 'tcnical-session-pc10.conf',
     configAvailable: true,
     sunshinePaired: false,
-    windowsUsername: 'tcn-alex',
+    windowsUsername: 'alex',
   };
 
   test('shows the QR code, download link and Moonlight host, and pairs with the PIN', async () => {

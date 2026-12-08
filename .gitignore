@@ -33,7 +33,14 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
-.env
-*.db
-*.sqlite
-node_modules/
+
+# Install layout (created by deploy/install-portal.sh in /opt/tcnical-play), never source
+/releases/
+/current
+
+# Hand-made backups and editor leftovers
+*.bak
+*.bak.*
+*.orig
+*.save
+*~
