@@ -132,7 +132,7 @@ export function PendingScreen() {
 
 const DISPLAY_NAME_RE = /^[\p{L}\p{N} .'_-]{1,64}$/u;
 
-/** Mirrors server usernameStem(): first ASCII word, lowercase, max 12 chars. */
+/** Mirrors server windowsUsernameBase(): first ASCII word, lowercase, max 12 chars, at least 3. */
 export function previewUsername(displayName) {
   const ascii = String(displayName ?? '')
     .normalize('NFKD')
@@ -142,7 +142,8 @@ export function previewUsername(displayName) {
     .trim()
     .split(' ')[0];
   const stem = (ascii || 'player').replace(/^[^a-z]+/, '') || 'player';
-  return `tcn-${stem.slice(0, 12)}`;
+  const base = stem.slice(0, 12);
+  return base.length >= 3 ? base : `${base}player`.slice(0, 16);
 }
 
 export function SetupScreen() {

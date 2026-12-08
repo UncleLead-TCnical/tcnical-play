@@ -71,8 +71,16 @@ DEST="$BASE/releases/$VERSION"
 if [ "$SRC" != "$DEST" ]; then
   rm -rf "$DEST.tmp"
   mkdir -p "$DEST.tmp"
-  cp -a "$SRC/." "$DEST.tmp/"
-  rm -rf "$DEST.tmp/node_modules" "$DEST.tmp/server/node_modules"
+  # Allow-list (same as scripts/package-release.sh): never copy .git, .env,
+  # node_modules, releases/, current or backups from a working checkout.
+  for p in package.json package-lock.json .env.example README.md docs \
+           server/package.json server/src server/scripts web/package.json web/dist agent deploy; do
+    [ -e "$SRC/$p" ] || die "missing $p in $SRC"
+    mkdir -p "$DEST.tmp/$(dirname "$p")"
+    cp -a "$SRC/$p" "$DEST.tmp/$p"
+  done
+  [ -f "$SRC/CLAUDE.md" ] && cp -a "$SRC/CLAUDE.md" "$DEST.tmp/"
+  find "$DEST.tmp" \( -name '*.bak' -o -name '*.bak.*' -o -name '*.orig' -o -name '*.save' \) -delete
   ( cd "$DEST.tmp" && npm ci --omit=dev --workspace server --no-audit --no-fund --loglevel=error )
   chown -R root:root "$DEST.tmp"
   chmod -R go-w "$DEST.tmp"

@@ -112,7 +112,8 @@ test('generate-env.sh fills generated secrets and keeps the rest as placeholders
     assert.match(get('AGENT_SHARED_SECRET'), /^[0-9a-f]{64}$/);
     assert.ok(get('SESSION_SECRET').length >= 60);
     assert.equal(get('GOOGLE_CLIENT_SECRET'), 'YOUR_GOOGLE_CLIENT_SECRET');
-    assert.equal((fs.statSync(target).mode & 0o077), 0, 'not readable by others');
+    // 0600, or 0640 root:tcnical when run as root on a host with the tcnical group.
+    assert.equal((fs.statSync(target).mode & 0o027), 0, 'not writable by group, no access for others');
     // Same line count as the template: nothing dropped.
     assert.equal(out.split('\n').length, envExample.split('\n').length);
     // A second run never overwrites.

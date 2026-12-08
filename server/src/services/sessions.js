@@ -35,6 +35,11 @@ import { toUserSnapshot } from './users.js';
 import { toPcSnapshot } from './pcs.js';
 import { toBookingSnapshot } from './bookings.js';
 
+/** Short tunnel/file name for a session: "<windows username><session id>.conf". */
+function sessionConfigFileName(s, u, pc) {
+  return configFileName({ username: s.windows_username ?? u?.windows_username, sessionId: s.id, pcSlug: pc.slug });
+}
+
 const LIVE = ['provisioning', 'active', 'ending'];
 const EARLY_START_MINUTES = 5;
 const MAX_PIN_ATTEMPTS = 5;
@@ -98,7 +103,7 @@ export class SessionService {
       endedAt: s.ended_at,
       endReason: s.end_reason,
       peerIp: owner ? s.wg_peer_ip : null,
-      configFileName: pc ? configFileName(pc.slug) : null,
+      configFileName: pc ? sessionConfigFileName(s, u, pc) : null,
       configAvailable: Boolean(owner && s.status === 'active' && s.wg_private_key_enc),
       configDownloadedAt: owner ? s.config_downloaded_at : null,
       sunshinePaired: Boolean(s.sunshine_paired_at),
@@ -347,7 +352,8 @@ export class SessionService {
       this.#touch(s.id, { config_downloaded_at: this.now() });
       this.audit.write({ action: 'session.config_issued', actorUserId: viewer.id, targetType: 'session', targetId: s.id });
     }
-    return { fileName: configFileName(pc.slug), text, qrSvg: await configQrSvg(text), pcIp: pc.ip_address, peerIp: s.wg_peer_ip };
+    const u = this.users.get(s.user_id);
+    return { fileName: sessionConfigFileName(s, u, pc), text, qrSvg: await configQrSvg(text), pcIp: pc.ip_address, peerIp: s.wg_peer_ip };
   }
 
   /** Forward the 4-digit Moonlight PIN to Sunshine (via the agent; direct fallback). */

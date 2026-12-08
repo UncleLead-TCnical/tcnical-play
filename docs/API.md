@@ -29,7 +29,7 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 |--------|------|--------------|--------|
 | GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
 | GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes } }` |
-| PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` (`tcn-<name>`) once |
+| PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` once (`<name>`, `<name>2`, ...; must match `^[a-z][a-z0-9]{0,19}$`, the agent's rule) |
 | GET | `/api/notifications?unread=1` | – | `{ notifications }` |
 | POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
 | GET | `/api/plugins/manifest` | – | `{ plugins: [{ id, name, apiBase, adminTabs, fleetCardActions, sessionPanels, userMenuItems }] }` |

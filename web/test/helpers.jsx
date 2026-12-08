@@ -21,7 +21,7 @@ export function makeUser(over = {}) {
     role: 'member',
     status: 'approved',
     windowsDisplayName: 'Alex',
-    windowsUsername: 'tcn-alex',
+    windowsUsername: 'alex',
     ...over,
   };
 }

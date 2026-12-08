@@ -56,6 +56,17 @@ function usernameStem(source) {
   return stem.slice(0, 12);
 }
 
+/** Usernames the Windows host agent accepts (agent.ps1 Assert-TcnUsername). */
+export const WINDOWS_USERNAME_RE = /^[a-z][a-z0-9]{0,19}$/;
+/** Built-in or agent-reserved Windows accounts (agent.ps1 $script:ReservedNames). */
+export const RESERVED_WINDOWS_USERNAMES = new Set(['administrator', 'guest', 'defaultaccount', 'wdagutilityaccount', 'system', 'admin']);
+
+/** "Alex Müller" -> "alex"; "Al" -> "alplayer": 3-16 chars, a-z first, a-z/0-9 after. */
+export function windowsUsernameBase(displayName) {
+  const stem = usernameStem(displayName);
+  return stem.length >= 3 ? stem : `${stem}player`.slice(0, 16);
+}
+
 export class UserService {
   constructor({ db, config, audit, notifier, registry, now = () => Date.now() }) {
     this.db = db;
@@ -222,14 +233,18 @@ export class UserService {
     return toUserDto(this.get(id));
   }
 
-  /** "tcn-alex", "tcn-alex2", ... (Windows local account names, max 20 chars). */
+  /**
+   * "alex", "alex2", ... Windows local account names the host agent accepts
+   * (WINDOWS_USERNAME_RE: a-z first, then a-z/0-9, max 20; DB needs >= 3).
+   */
   #allocateUsername(displayName) {
-    const base = `tcn-${usernameStem(displayName)}`.slice(0, 16);
+    const base = windowsUsernameBase(displayName);
     const exists = this.db.prepare('SELECT 1 FROM users WHERE windows_username = ?');
-    if (!exists.get(base)) return base;
+    const free = (name) => WINDOWS_USERNAME_RE.test(name) && !RESERVED_WINDOWS_USERNAMES.has(name) && !exists.get(name);
+    if (free(base)) return base;
     for (let i = 2; i < 1000; i += 1) {
-      const candidate = `${base}${i}`.slice(0, 20);
-      if (!exists.get(candidate)) return candidate;
+      const candidate = `${base}${i}`;
+      if (free(candidate)) return candidate;
     }
     throw conflict('USERNAME_EXHAUSTED', 'Could not allocate a Windows username.');
   }
