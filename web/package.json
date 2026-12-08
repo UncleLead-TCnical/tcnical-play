@@ -1,6 +1,6 @@
 {
   "name": "@tcnical/play-web",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "tcnical Play web app: fleet, booking calendar, session modal, admin console",
   "type": "module",
