@@ -21,8 +21,9 @@
     The previous state is saved once in
     C:\ProgramData\TcnicalAgent\admin-winrm.state.json; -Remove restores it.
 
-    Re-running setup-firewall.ps1 (or install-agent.ps1) rebuilds the block
-    rule without the exception: run this script again afterwards.
+    setup-firewall.ps1 (also run by install-agent.ps1) reads the hosts from
+    the allow rule and keeps them out of the block rule it rebuilds, so the
+    exception survives a re-run.
     The network firewall must also allow the host to reach TCP 5985.
 
 .PARAMETER ManagementHost
@@ -158,9 +159,29 @@ if ($Remove) {
         return
     }
     $state = [IO.File]::ReadAllText($StateFile) | ConvertFrom-Json
-    Get-NetFirewallRule -DisplayName $AllowName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $allowRule = Get-NetFirewallRule -DisplayName $AllowName -ErrorAction SilentlyContinue
+    $exempt = @()
+    if ($allowRule) {
+        foreach ($a in @(($allowRule | Get-NetFirewallAddressFilter).RemoteAddress)) {
+            $r = Get-TcnEntryRange ([string]$a)
+            if ($null -ne $r -and $r[0] -eq $r[1]) { $exempt += $r[0] }
+        }
+        $allowRule | Remove-NetFirewallRule
+    }
     $block = Get-NetFirewallRule -DisplayName $BlockName -ErrorAction SilentlyContinue
-    if ($block -and $state.blockRemoteAddress) { $block | Set-NetFirewallRule -RemoteAddress @($state.blockRemoteAddress) }
+    if ($block) {
+        $current = @(($block | Get-NetFirewallAddressFilter).RemoteAddress)
+        $saved = @($state.blockRemoteAddress)
+        if ($saved.Count -gt 0 -and ((Remove-TcnHosts $saved $exempt) -join ',') -eq ($current -join ',')) {
+            # Unchanged since this script carved the hosts out: put the original back.
+            $block | Set-NetFirewallRule -RemoteAddress $saved
+        } else {
+            # setup-firewall.ps1 rebuilt the rule since then: block the hosts again.
+            $add = @()
+            foreach ($h in $exempt) { if (-not (Test-TcnCovered $current $h)) { $add += (ConvertTo-TcnIp $h) } }
+            if ($add.Count -gt 0) { $block | Set-NetFirewallRule -RemoteAddress @($current + $add) }
+        }
+    }
     foreach ($b in @($state.builtinRules)) {
         $r = Get-NetFirewallRule -Name $b.name -ErrorAction SilentlyContinue
         if ($r) { Set-NetFirewallRule -Name $b.name -Enabled $b.enabled }

@@ -32,6 +32,12 @@
 
     Re-running is safe: the group is rebuilt from scratch each time.
 
+    Admin WinRM (enable-admin-winrm.ps1) survives a re-run: hosts in the
+    enabled allow rule "tcnical Play - WinRM from management hosts" (group
+    "tcnical Play admin", which this script never deletes) are left out of the
+    lateral inbound block again. Hosts inside the gaming subnet are never
+    exempted.
+
 .PARAMETER BackendIp
     IPv4 address of the tcnical Play server as this PC sees it (BACKEND_SERVER_IP).
     Must be outside the gaming subnet.
@@ -267,7 +273,30 @@ $internalRanges = @(
     (ConvertTo-TcnCidrRange '100.64.0.0/10'),
     (ConvertTo-TcnCidrRange '169.254.0.0/16')
 )
-$lateralIn = @(Format-TcnIpRanges (Remove-TcnRanges $internalRanges @((New-TcnRange $backend $backend), (New-TcnRange $gateway $gateway), $pool)))
+# Admin WinRM exception from enable-admin-winrm.ps1: its allow rule lives in a
+# separate group, so it outlives the rebuild below; keep its hosts out of the
+# lateral block or the allow rule would never match (block beats allow).
+$adminWinrmRule = 'tcnical Play - WinRM from management hosts'
+$adminHosts = @()
+foreach ($r in @(Get-NetFirewallRule -DisplayName $adminWinrmRule -ErrorAction SilentlyContinue)) {
+    if (([string]$r.Enabled -ne 'True') -or ([string]$r.Action -ne 'Allow')) { continue }
+    foreach ($a in @(($r | Get-NetFirewallAddressFilter).RemoteAddress)) {
+        $text = [string]$a
+        $parsed = $null
+        if (-not [Net.IPAddress]::TryParse($text, [ref]$parsed)) { continue }
+        if (($parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) -or ($parsed.ToString() -ne $text)) { continue }
+        $n = ConvertTo-TcnIpNumber $text
+        if (($n -ge $lan.Start) -and ($n -le $lan.End)) {
+            Write-Warning ('Admin WinRM host {0} is inside {1}; not exempting it from the lateral block.' -f $text, $LanCidr)
+            continue
+        }
+        if ($adminHosts -notcontains $text) { $adminHosts += $text }
+    }
+}
+$lateralKeep = @((New-TcnRange $backend $backend), (New-TcnRange $gateway $gateway), $pool)
+foreach ($h in $adminHosts) { $hn = ConvertTo-TcnIpNumber $h; $lateralKeep += (New-TcnRange $hn $hn) }
+$lateralIn = @(Format-TcnIpRanges (Remove-TcnRanges $internalRanges $lateralKeep))
+Write-Verbose ('Lateral inbound block: {0}' -f ($lateralIn -join ','))
 $outKeep = @((New-TcnRange $gateway $gateway), $pool)
 foreach ($h in $ExtraOutboundHosts) { $hn = ConvertTo-TcnIpNumber $h; $outKeep += (New-TcnRange $hn $hn) }
 $lateralOut = @(Format-TcnIpRanges (Remove-TcnRanges $internalRanges $outKeep))
@@ -279,6 +308,11 @@ if (-not $NoBackendSunshineApi) { $apiPorts += [string]$SunshineApiPort }
 $streamTcp = @($StreamTcpPorts | ForEach-Object { [string]$_ })
 $streamUdp = @($StreamUdpPorts)
 $guardedTcp = @($streamTcp + @([string]$AgentPort, [string]$SunshineApiPort))
+
+if ($adminHosts.Count -gt 0) {
+    Write-Host ('Keeping admin WinRM exception (enable-admin-winrm.ps1) for: {0}' -f ($adminHosts -join ', '))
+    Write-Host ''
+}
 
 Remove-TcnFirewallGroup
 Write-Host 'Creating rules:'
@@ -315,7 +349,7 @@ Add-TcnRule @{ DisplayName = 'Block portal UDP'; Direction = 'Inbound'; Action =
 
 # --- Block: lateral movement --------------------------------------------------
 Add-TcnRule @{ DisplayName = 'Block inbound from other internal hosts'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'Any'; RemoteAddress = $lateralIn
-    Description = 'Other gaming PCs (.2-.99), .251-.255 and every other private/CGNAT/link-local subnet. Gateway, portal and peer pool are handled by the rules above.' }
+    Description = 'Other gaming PCs (.2-.99), .251-.255 and every other private/CGNAT/link-local subnet. Gateway, portal and peer pool are handled by the rules above; admin WinRM hosts (enable-admin-winrm.ps1) are left out.' }
 Add-TcnRule @{ DisplayName = 'Block outbound to other internal hosts'; Direction = 'Outbound'; Action = 'Block'; Protocol = 'Any'; RemoteAddress = $lateralOut
     Description = 'No new connections from this PC to other PCs or internal subnets. Internet traffic via the gateway is unaffected; replies to allowed inbound flows are unaffected.' }
 Add-TcnRule @{ DisplayName = 'Block inbound IPv6 link-local/ULA (TCP)'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; RemoteAddress = $v6Lateral }

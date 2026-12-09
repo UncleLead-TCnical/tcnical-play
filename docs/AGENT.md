@@ -160,8 +160,11 @@ to the hosts you name and to nobody else:
 
 The previous state is saved to
 `C:\ProgramData\TcnicalAgent\admin-winrm.state.json`, and `-Remove` restores
-it. Re-running `setup-firewall.ps1` or `install-agent.ps1` rebuilds the block
-rule without the exception, so run this script again afterwards. The
+it. Re-running `setup-firewall.ps1` or `install-agent.ps1` keeps the
+exception: `setup-firewall.ps1` reads the hosts from the enabled allow rule
+and leaves them out of the block rule it rebuilds (it prints "Keeping admin
+WinRM exception ..."; hosts inside the gaming subnet are never exempted).
+`-Remove` also works after such a re-run: it blocks the hosts again. The
 network firewall must also pass the host to TCP 5985 (OPNsense: one pass
 rule, source host /32 to the PC /32, port 5985).
 
