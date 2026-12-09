@@ -12,6 +12,7 @@
 import { normalizeMac, ipInRange, isIPv4, isMac } from '../core/net.js';
 import { encryptSecret, randomToken } from '../core/crypto.js';
 import { badRequest, conflict, fromSqliteError, notFound } from '../lib/errors.js';
+import { HOST_OS, reportedCapabilities } from '../platform/constants.js';
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,15}$/;
 
@@ -114,6 +115,7 @@ export class PcService {
       notes: pc.notes,
       imageUrl: pc.image_url,
       ipAddress: pc.ip_address,
+      hostOs: pc.host_os ?? 'windows',
       status,
       powerState: pc.power_state,
       lastSeenAt: pc.last_seen_at,
@@ -139,6 +141,7 @@ export class PcService {
         sunshineCertSha256: pc.sunshine_cert_sha256,
         sunshineStatus: pc.sunshine_status,
         lastHeartbeat: pc.last_heartbeat ? JSON.parse(pc.last_heartbeat) : null,
+        hostCapabilities: reportedCapabilities(pc.last_heartbeat ? JSON.parse(pc.last_heartbeat) : null),
         createdAt: pc.created_at,
         updatedAt: pc.updated_at,
       });
@@ -213,6 +216,11 @@ export class PcService {
       }
     }
     if (input.enabled !== undefined) out.enabled = input.enabled ? 1 : 0;
+    if (input.hostOs !== undefined || !existing) {
+      const os = input.hostOs ?? 'windows';
+      if (!HOST_OS.includes(os)) throw badRequest('INVALID_HOST_OS', `hostOs must be one of ${HOST_OS.join(', ')}.`);
+      out.host_os = os;
+    }
     if (input.sunshineCertSha256 !== undefined) {
       const fp = input.sunshineCertSha256 ? String(input.sunshineCertSha256).replace(/:/g, '').toLowerCase() : null;
       if (fp && !/^[0-9a-f]{64}$/.test(fp)) throw badRequest('INVALID_FINGERPRINT', 'Certificate pin must be a SHA-256 fingerprint (64 hex characters).');
@@ -264,10 +272,10 @@ export class PcService {
           .prepare(
             `INSERT INTO pcs (slug, name, enabled, sort_order, cpu, gpu, ram_gb, notes, image_url, ip_address, mac_address, firewall_alias,
                agent_port, agent_token_enc, sunshine_port, sunshine_username, sunshine_password_enc, sunshine_cert_sha256,
-               created_by, created_at, updated_at)
+               host_os, created_by, created_at, updated_at)
              VALUES (@slug, @name, @enabled, @sort_order, @cpu, @gpu, @ram_gb, @notes, @image_url, @ip_address, @mac_address, @firewall_alias,
                @agent_port, @agent_token_enc, @sunshine_port, @sunshine_username, @sunshine_password_enc, @sunshine_cert_sha256,
-               @created_by, @created_at, @updated_at)`,
+               @host_os, @created_by, @created_at, @updated_at)`,
           )
           .run(row).lastInsertRowid,
       );

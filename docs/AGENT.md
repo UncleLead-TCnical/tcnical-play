@@ -66,6 +66,32 @@ session gets locked (logon task, with the agent as a fallback for two
 minutes). Unknown users are ignored (`managed: false`), so the agent never
 logs off accounts it does not own.
 
+## Input profiles (agent 1.1)
+
+Part of [tablet & handheld mode](TABLET_HANDHELD.md). `GET /health` reports
+`capabilities: ["input-profile"]`; agent 1.0 reports none, and the portal
+keeps working with it unchanged.
+
+`/session/prepare` accepts an optional `inputProfile` (`standard` or
+`tablet`). The portal sends it only when `HOST_TOUCH_HELPERS=true` and the
+player started the session from a device in the tablet profile. For `tablet`
+the agent writes, in the player's own hive
+(`HKU\<SID>\Software\Microsoft\TabletTip\1.7`):
+
+| Value | Data | Effect |
+|-------|------|--------|
+| `EnableDesktopModeAutoInvoke` | DWORD 1 | touch keyboard opens when a text field gets focus, even without tablet posture |
+| `TipbandDesiredVisibility` | DWORD 1 | keyboard button on the taskbar |
+
+`standard` removes both values again. Nothing machine-wide changes.
+
+The hive is only loaded while the player is signed in, so a fresh account is
+handled on the agent's tick: the profile waits as pending for up to
+10 minutes and is applied as soon as the hive appears. The response says
+which: `inputProfile: { requested, applied, deferred, error }`. A failure
+never fails the session; Moonlight and the stream are unaffected either way.
+Teardown drops any pending profile; the player account is disabled anyway.
+
 ## Sunshine
 
 The agent calls Sunshine on `https://localhost:47990` with Basic auth,

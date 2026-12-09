@@ -5,6 +5,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
+import QuickActionBar from './QuickActionBar.jsx';
+import DisplaySettings from './DisplaySettings.jsx';
 import { Avatar, Button, Link, Modal, Pill } from './ui.jsx';
 import Icon from './Icon.jsx';
 import { BrandMark, BrandName } from '../views/AuthScreens.jsx';
@@ -125,7 +127,7 @@ function NotificationsMenu() {
   );
 }
 
-function UserMenu() {
+function UserMenu({ onOpenDisplay }) {
   const app = useApp();
   const { user, signOut, isAdmin, api } = app;
   const toast = useToast();
@@ -175,6 +177,18 @@ function UserMenu() {
               {item.label}
             </button>
           ))}
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
+              onOpenDisplay?.();
+            }}
+          >
+            <Icon name="settings" size={16} />
+            Display &amp; controller
+          </button>
           {isAdmin ? (
             <Link to="/admin" className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
               <Icon name="shield" size={16} />
@@ -237,6 +251,7 @@ export function SessionBanner() {
 
 export default function AppShell({ children }) {
   const { isAdmin } = useApp();
+  const [displayOpen, setDisplayOpen] = useState(false);
   return (
     <div className="shell">
       <header className="topbar">
@@ -255,13 +270,15 @@ export default function AppShell({ children }) {
         <div className="topbar-right">
           <LiveDot />
           <NotificationsMenu />
-          <UserMenu />
+          <UserMenu onOpenDisplay={() => setDisplayOpen(true)} />
         </div>
       </header>
       <main className="page">
         <SessionBanner />
         {children}
       </main>
+      <QuickActionBar onOpenSettings={() => setDisplayOpen(true)} />
+      {displayOpen ? <DisplaySettings onClose={() => setDisplayOpen(false)} /> : null}
     </div>
   );
 }

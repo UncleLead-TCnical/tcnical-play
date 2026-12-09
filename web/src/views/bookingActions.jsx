@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { useApp, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
+import { useUiProfile, clientProfileBody } from '../UiProfileContext.jsx';
 import { Alert, Button, ConfirmDialog, Field, Modal, Pill } from '../components/ui.jsx';
 import { useAsync, useNow } from '../lib/hooks.js';
 import { bookingStatus } from '../lib/status.js';
@@ -15,12 +16,13 @@ import { canStart, EARLY_START_MINUTES, validateDraft } from '../lib/booking.js'
 export function useStartSession() {
   const { api, refreshMe } = useApp();
   const { upsert, openSession } = useSessions();
+  const ui = useUiProfile();
   const toast = useToast();
   const [busyId, setBusyId] = useState(null);
   async function start(booking) {
     setBusyId(booking.id);
     try {
-      const { session } = await api.post('/api/sessions', { bookingId: booking.id });
+      const { session } = await api.post('/api/sessions', { bookingId: booking.id, ...clientProfileBody(ui) });
       upsert(session);
       openSession(session.id);
       return session;

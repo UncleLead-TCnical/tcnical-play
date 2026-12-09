@@ -182,6 +182,18 @@ export const configSchema = z.object({
   REVOCATION_MAX_ATTEMPTS: int(20, 1, 1000),
   ORPHAN_PEER_SCAN_INTERVAL_SECONDS: int(300, 30, 86400),
 
+  // ---- Tablet & handheld mode (docs/TABLET_HANDHELD.md) -------------------
+  // auto: touch/controller UI when the device or the user's preference asks
+  // for it; off: always the standard desktop UI and no host-side helpers.
+  TABLET_HANDHELD_MODE: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim().toLowerCase() : 'auto'))
+    .pipe(z.enum(['auto', 'off'])),
+  // Ask the host agent to turn on touch-keyboard helpers for the player's
+  // Windows account when a session starts from a tablet. Opt-in.
+  HOST_TOUCH_HELPERS: bool(false),
+
   // ---- Security -----------------------------------------------------------
   RATE_LIMIT_MAX: int(300, 10, 100000),
   RATE_LIMIT_WINDOW_SECONDS: int(60, 1, 3600),

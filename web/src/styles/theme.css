@@ -1550,3 +1550,138 @@ pre.json {
   background: rgba(139, 92, 246, 0.14);
   border-color: rgba(139, 92, 246, 0.4);
 }
+
+/* ---- Tablet & handheld mode (html[data-ui-profile='tablet']) ---------------
+   Touch targets follow the 48 px guideline (Material / Windows touch), text
+   inputs use 16 px so mobile browsers do not zoom, and a bottom quick-action
+   bar replaces reaching for the top bar. The standard profile is unchanged. */
+
+html[data-ui-profile='tablet'] {
+  --tap: 48px;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-ui-profile='tablet'] body {
+  touch-action: manipulation;
+  overscroll-behavior-y: contain;
+}
+html[data-ui-profile='tablet'] .btn {
+  min-height: var(--tap);
+  padding: 0 18px;
+  font-size: 1rem;
+}
+html[data-ui-profile='tablet'] .btn.sm {
+  min-height: 40px;
+  padding: 0 14px;
+  font-size: 0.9rem;
+}
+html[data-ui-profile='tablet'] .btn.lg {
+  min-height: 56px;
+}
+html[data-ui-profile='tablet'] .btn.icon {
+  width: var(--tap);
+  padding: 0;
+}
+html[data-ui-profile='tablet'] .btn.icon.sm {
+  width: 40px;
+}
+html[data-ui-profile='tablet'] .nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+}
+html[data-ui-profile='tablet'] .menu {
+  min-width: 280px;
+}
+html[data-ui-profile='tablet'] .menu-item {
+  min-height: var(--tap);
+  padding: 12px 14px;
+  font-size: 1rem;
+}
+html[data-ui-profile='tablet'] .input,
+html[data-ui-profile='tablet'] select,
+html[data-ui-profile='tablet'] textarea {
+  min-height: var(--tap);
+  font-size: 16px;
+}
+html[data-ui-profile='tablet'] .segmented button,
+html[data-ui-profile='tablet'] .tabs [role='tab'] {
+  min-height: 44px;
+  padding: 0 16px;
+}
+html[data-ui-profile='tablet'] .check {
+  min-height: 44px;
+  gap: 12px;
+  font-size: 1rem;
+}
+html[data-ui-profile='tablet'] .check input {
+  width: 22px;
+  height: 22px;
+}
+html[data-ui-profile='tablet'] .modal-foot .btn {
+  flex: 1 1 auto;
+}
+html[data-ui-profile='tablet'] .page {
+  padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+}
+
+.quickbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: rgba(13, 19, 34, 0.96);
+  border-top: 1px solid var(--card-border-strong);
+  backdrop-filter: blur(8px);
+}
+.quick-btn {
+  appearance: none;
+  flex: 1 1 0;
+  max-width: 132px;
+  min-height: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+.quick-btn:hover {
+  text-decoration: none;
+}
+.quick-btn[aria-current='page'] {
+  color: var(--text-strong);
+  background: var(--card-hover);
+  border-color: var(--card-border-strong);
+}
+.quick-btn.live {
+  color: var(--cyan);
+}
+.quick-btn[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Controller navigation: a focus ring you can see from the couch. */
+html[data-input='gamepad'] :focus {
+  outline: 3px solid var(--cyan);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(34, 211, 238, 0.25);
+}
+
+.table.compact td {
+  padding: 6px 10px;
+}

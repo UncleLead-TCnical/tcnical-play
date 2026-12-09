@@ -4,6 +4,9 @@
 import { requireApproved } from '../auth/plugin.js';
 import { parse, id, z } from '../lib/validate.js';
 
+/** Optional: which UI profile the client used (tablet/handheld or standard). */
+const clientProfileSchema = z.enum(['standard', 'tablet']).optional();
+
 export default async function sessionRoutes(app, { services }) {
   const { sessions } = services;
   const strict = { rateLimit: { max: 20, timeWindow: '1 minute' } };
@@ -12,14 +15,17 @@ export default async function sessionRoutes(app, { services }) {
 
   // Start the session for an existing booking.
   app.post('/sessions', { preHandler: requireApproved, config: strict }, async (request, reply) => {
-    const { bookingId } = parse(z.object({ bookingId: id }), request.body);
-    return reply.code(202).send({ session: await sessions.start({ bookingId, user: request.user }) });
+    const { bookingId, clientProfile } = parse(z.object({ bookingId: id, clientProfile: clientProfileSchema }), request.body);
+    return reply.code(202).send({ session: await sessions.start({ bookingId, user: request.user, clientProfile }) });
   });
 
   // "Connect Now": instant booking + session.
   app.post('/sessions/connect-now', { preHandler: requireApproved, config: strict }, async (request, reply) => {
-    const { pcId, minutes } = parse(z.object({ pcId: id, minutes: z.coerce.number().int().min(5).max(1440).default(60) }), request.body);
-    return reply.code(202).send(await sessions.connectNow({ user: request.user, pcId, durationMinutes: minutes }));
+    const { pcId, minutes, clientProfile } = parse(
+      z.object({ pcId: id, minutes: z.coerce.number().int().min(5).max(1440).default(60), clientProfile: clientProfileSchema }),
+      request.body,
+    );
+    return reply.code(202).send(await sessions.connectNow({ user: request.user, pcId, durationMinutes: minutes, clientProfile }));
   });
 
   app.get('/sessions/:id', { preHandler: requireApproved }, async (request) => {

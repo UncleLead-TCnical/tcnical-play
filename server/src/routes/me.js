@@ -2,7 +2,7 @@
  * /api/me, /api/notifications, /api/plugins/manifest, /api/events (SSE)
  */
 import { requireApproved, requireUser } from '../auth/plugin.js';
-import { toUserDto } from '../services/users.js';
+import { toUserDto, UI_PROFILES } from '../services/users.js';
 import { parse, z } from '../lib/validate.js';
 
 export default async function meRoutes(app, { config, services, registry }) {
@@ -27,6 +27,8 @@ export default async function meRoutes(app, { config, services, registry }) {
           noShowGraceMinutes: config.BOOKING_NO_SHOW_GRACE_MINUTES,
         },
         sessionWarningMinutes: config.SESSION_WARNING_MINUTES,
+        // Tablet & handheld mode (docs/TABLET_HANDHELD.md).
+        tabletHandheld: { mode: config.TABLET_HANDHELD_MODE, hostTouchHelpers: config.HOST_TOUCH_HELPERS },
       },
     };
   });
@@ -34,6 +36,12 @@ export default async function meRoutes(app, { config, services, registry }) {
   app.put('/me/display-name', { preHandler: requireApproved }, async (request) => {
     const { displayName } = parse(z.object({ displayName: z.string().min(1).max(64) }), request.body);
     return { user: users.setDisplayName(request.user.id, displayName) };
+  });
+
+  // Account-wide UI preferences (the browser may still override per device).
+  app.put('/me/preferences', { preHandler: requireApproved }, async (request) => {
+    const { uiProfile } = parse(z.object({ uiProfile: z.enum(UI_PROFILES) }), request.body);
+    return { user: users.setUiProfile(request.user.id, uiProfile) };
   });
 
   app.get('/notifications', { preHandler: requireUser }, async (request) => {
