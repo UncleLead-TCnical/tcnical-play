@@ -733,6 +733,10 @@ $sec   = Read-Host 'Agent secret (AGENT_SHARED_SECRET or this PC''s token)' -AsS
 # add  -ExtraOutboundHosts <ip>           if your DNS server is not 10.10.50.1
 ```
 
+To let devices on trusted local networks stream without WireGuard, re-run
+`setup-firewall.ps1` once with `-LocalClientCidrs` after installing (see
+docs/AGENT.md, "Moonlight without WireGuard"); later runs keep it.
+
 Read the agent secret on the portal server with
 `sudo grep '^AGENT_SHARED_SECRET=' /etc/tcnical-play/tcnical-play.env`, or
 use a per-PC token (step 3.9).

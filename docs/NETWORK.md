@@ -195,7 +195,9 @@ WireGuard interface, so rule 3 does not break streaming.
 Two PCs on VLAN 50 talk at layer 2 without passing OPNsense, so router rules
 cannot separate them. This is closed on the hosts: `setup-firewall.ps1`
 allows Sunshine/Moonlight ports only from the peer pool, the agent port only
-from `BACKEND_SERVER_IP`, and blocks inbound from `10.10.50.10–.99`. If your
+from `BACKEND_SERVER_IP`, and blocks inbound from `10.10.50.10–.99`
+(optional trusted local networks outside VLAN 50, `-LocalClientCidrs`, get
+the stream ports too; see docs/AGENT.md). If your
 switch supports port isolation / private VLAN edge, enable it on the gaming
 PC ports as a second layer.
 

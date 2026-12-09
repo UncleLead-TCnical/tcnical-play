@@ -140,6 +140,8 @@ except": this also neutralises Sunshine's own allow-from-anywhere rules.
 | TCP 47800 (agent) | portal | allow |
 | TCP 47990 (Sunshine API) | portal | allow (direct revoke fallback; `-NoBackendSunshineApi` closes it) |
 | TCP 47984, 47989, 48010 / UDP 47998-48000, 48002, 48010 | peer pool .100-.250 | allow |
+| same stream ports, ICMPv4 echo | trusted local networks (`-LocalClientCidrs`, off by default) | allow |
+| any other port | trusted local networks | block |
 | agent / API ports | anyone else | block |
 | stream ports | anyone else | block |
 | any other port | peer pool or portal | block |
@@ -151,6 +153,37 @@ It also adds nine persistent routes (`.100/30` ... `.250/32`) via
 `10.10.50.1`, and sets every profile to enabled with default inbound Block.
 `-ExtraOutboundHosts` lets the PC reach an internal DNS server that is not
 the gateway. `-Remove` undoes everything.
+
+### Moonlight without WireGuard (`-LocalClientCidrs`)
+
+By default only WireGuard peers can stream. To let devices on trusted local
+networks (for example Home `10.0.20.0/24` and OOB `10.0.0.0/24`) stream
+directly, name the networks once:
+
+```powershell
+& C:\ProgramData\TcnicalAgent\setup-firewall.ps1 -BackendIp 10.0.40.25 `
+    -LocalClientCidrs 10.0.20.0/24, 10.0.0.0/24
+```
+
+- Those networks get the Moonlight stream ports and ping, and are left out of
+  *Block inbound from other internal hosts*. Every other port, including the
+  agent (47800), the Sunshine API and web UI (47990), RDP and SMB, stays
+  blocked. Outbound connections from the PC to them stay blocked (replies to
+  their streams are allowed).
+- Networks that overlap the gaming subnet or contain the portal are refused.
+- Later runs keep the networks when `-LocalClientCidrs` is not given (the
+  script prints "kept from previous run"), so `install-agent.ps1` re-runs
+  keep them too. `-NoLocalClients` removes them.
+- **Not tied to bookings.** The portal grants and revokes access by
+  WireGuard peer; a device on a trusted network is not. Any device there that
+  is paired in Sunshine can stream whenever the PC is on. With
+  `SUNSHINE_UNPAIR_MODE=session-client` such a pairing survives sessions
+  (`all` would remove it at every session end).
+- The portal's PIN flow pairs the session's WireGuard address only. Pair a
+  local device once on the PC itself (Sunshine web UI at
+  `https://localhost:47990`, PIN tab) or from an admin shell.
+- The network firewall must also pass the networks to the PC (OPNsense: pass
+  rule on the Home / OOB interface to the PC address).
 
 ## Optional: admin WinRM (`enable-admin-winrm.ps1`)
 
