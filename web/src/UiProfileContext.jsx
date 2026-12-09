@@ -10,6 +10,7 @@ import {
   applyProfileToDocument,
   detectGamepad,
   detectTouchFirst,
+  modalityForPointer,
   readControllerNav,
   readDevicePref,
   resolveProfile,
@@ -20,6 +21,7 @@ import {
 } from './lib/uiProfile.js';
 import { createGamepadNavigator } from './lib/gamepad/navigator.js';
 import { createDomActions } from './lib/gamepad/actions.js';
+import { installKeyboardWatcher } from './lib/virtualKeyboard.js';
 
 const UiProfileCtx = createContext(null);
 
@@ -67,6 +69,10 @@ export function UiProfileProvider({ children, win = window }) {
 
   useEffect(() => applyProfileToDocument(profile, win.document), [profile, win]);
 
+  // On-screen keyboard: keep dialogs and the focused field above it (tablet profile only,
+  // so the desktop layout never changes).
+  useEffect(() => (profile === 'tablet' ? installKeyboardWatcher(win) : undefined), [profile, win]);
+
   // Touch-first can change (Windows 2-in-1 detached, Android desktop mode).
   useEffect(() => {
     const queries = ['(pointer: coarse)', '(hover: none)'].map((q) => win.matchMedia?.(q)).filter(Boolean);
@@ -91,17 +97,18 @@ export function UiProfileProvider({ children, win = window }) {
 
   // Focus styling follows the last input method; other tabs' settings sync in.
   useEffect(() => {
-    const onPointer = (e) => setInputModality(e.pointerType === 'touch' ? 'touch' : 'pointer', win.document);
+    // Capture phase, so the modality is set before the target's own handlers run.
+    const onPointer = (e) => setInputModality(modalityForPointer(e.pointerType), win.document);
     const onKey = () => setInputModality('keyboard', win.document);
     const onStorage = (e) => {
       if (e.key === STORAGE_KEYS.deviceProfile) setDevicePrefState(readDevicePref(win));
       if (e.key === STORAGE_KEYS.controllerNav) setControllerNavState(readControllerNav(win));
     };
-    win.addEventListener('pointerdown', onPointer, { passive: true });
+    win.addEventListener('pointerdown', onPointer, { passive: true, capture: true });
     win.addEventListener('keydown', onKey);
     win.addEventListener('storage', onStorage);
     return () => {
-      win.removeEventListener('pointerdown', onPointer);
+      win.removeEventListener('pointerdown', onPointer, { capture: true });
       win.removeEventListener('keydown', onKey);
       win.removeEventListener('storage', onStorage);
     };

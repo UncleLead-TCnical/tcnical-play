@@ -16,6 +16,7 @@ import { useApp, useToast } from '../../AppContext.jsx';
 import { Alert, Button, ConfirmDialog, Empty, ErrorAlert, Field, LoadingBlock, Meter, Modal, Pill, Segmented } from '../../components/ui.jsx';
 import { useAsync, useEvent } from '../../lib/hooks.js';
 import { formatDuration, formatTime, dayKey } from '../../lib/time.js';
+import { HINTS } from '../../lib/inputHints.js';
 
 export const PLUGIN_ID = 'playtime-quota';
 
@@ -332,10 +333,10 @@ function PolicyDialog({ policy, plugin, api, onClose, onSaved }) {
       </label>
       <div className="form-grid">
         <Field label="Minutes per day" hint="Empty = unlimited">
-          <input className="input" type="number" min={0} max={1440} value={daily} onChange={(e) => setDaily(e.target.value)} disabled={!enabled} />
+          <input className="input" type="number" {...HINTS.number} min={0} max={1440} value={daily} onChange={(e) => setDaily(e.target.value)} disabled={!enabled} />
         </Field>
         <Field label="Minutes per week" hint="Empty = unlimited">
-          <input className="input" type="number" min={0} max={10080} value={weekly} onChange={(e) => setWeekly(e.target.value)} disabled={!enabled} />
+          <input className="input" type="number" {...HINTS.number} min={0} max={10080} value={weekly} onChange={(e) => setWeekly(e.target.value)} disabled={!enabled} />
         </Field>
       </div>
       <p className="small muted">Running sessions are cut short when a limit is reached. Bookings that do not fit are refused.</p>
@@ -400,13 +401,13 @@ function Bonuses({ plugin, api }) {
           </select>
         </Field>
         <Field label="Extra minutes">
-          <input className="input" type="number" min={1} max={1440} value={minutes} onChange={(e) => setMinutes(e.target.value)} style={{ width: 120 }} />
+          <input className="input" type="number" {...HINTS.number} min={1} max={1440} value={minutes} onChange={(e) => setMinutes(e.target.value)} style={{ width: 120 }} />
         </Field>
         <Field label="Day">
           <input className="input" type="date" value={day} onChange={(e) => setDay(e.target.value)} />
         </Field>
         <Field label="Reason" className="grow">
-          <input className="input" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="Homework done!" />
+          <input className="input" {...HINTS.text} enterKeyHint="done" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="Homework done!" />
         </Field>
         <Button type="submit" variant="primary" icon="plus" loading={busy} disabled={!userId}>
           Grant

@@ -39,6 +39,11 @@ export class LinuxHostPlatform {
     return this.capabilities(health).includes(CAP_INPUT_PROFILE);
   }
 
+  /** Needs the Linux agent (GNOME screen keyboard / Maliit toggle); see docs/TABLET_HANDHELD.md. */
+  supportsHostKeyboard() {
+    return false;
+  }
+
   prepareFields() {
     return {};
   }

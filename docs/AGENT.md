@@ -82,8 +82,9 @@ the agent writes, in the player's own hive
 |-------|------|--------|
 | `EnableDesktopModeAutoInvoke` | DWORD 1 | touch keyboard opens when a text field gets focus, even without tablet posture |
 | `TipbandDesiredVisibility` | DWORD 1 | keyboard button on the taskbar |
+| `TouchKeyboardTapInvoke` | DWORD 2 | agent 1.2+, Windows 11 *Show the touch keyboard: Always*, so it also opens when the PC has a physical keyboard plugged in (0 never, 1 only when no keyboard is attached) |
 
-`standard` removes both values again. Nothing machine-wide changes.
+`standard` removes these values again. Nothing machine-wide changes.
 
 The hive is only loaded while the player is signed in, so a fresh account is
 handled on the agent's tick: the profile waits as pending for up to
@@ -91,6 +92,41 @@ handled on the agent's tick: the profile waits as pending for up to
 which: `inputProfile: { requested, applied, deferred, error }`. A failure
 never fails the session; Moonlight and the stream are unaffected either way.
 Teardown drops any pending profile; the player account is disabled anyway.
+
+## Keyboard on demand (agent 1.2)
+
+`GET /health` adds the capability `"host-keyboard"`. `POST /session/keyboard
+{ sessionId, username, keyboard }` opens or hides a keyboard on the player's
+desktop, for a tablet with no keyboard:
+
+| `keyboard` | What it toggles |
+|------------|-----------------|
+| `touch` (default) | the Windows touch keyboard (TabTip). Started if it is not running, otherwise shown or hidden through its `ITipInvocation` COM interface |
+| `osk` | the classic On-Screen Keyboard (`osk.exe`), a normal window, handy with a pen: started, or closed if it is open |
+
+The agent runs as SYSTEM in session 0, so it starts a short, fixed
+PowerShell script in the player's own console session
+(`TcnNative.Wts.RunAsSessionUser`: `WTSQueryUserToken` plus
+`CreateProcessAsUser` on `winsta0\default`, `CREATE_NO_WINDOW`, so nothing
+flashes on screen). Both keyboards are uiAccess programs, which Windows only
+starts through `ShellExecute`, so the script uses `Start-Process`. Only the
+validated keyboard name reaches the command line.
+
+Checks: the player must be an account this agent manages (404
+`USER_NOT_MANAGED`) and signed in on the console (409 `PLAYER_NOT_SIGNED_IN`).
+A second request within 1.5 s is answered `skipped: true`, so a double tap
+does not open and close the keyboard at once. A helper that fails exits
+non-zero: 502 `HOST_KEYBOARD_FAILED`. The portal offers this only with
+`HOST_TOUCH_HELPERS=true` and to the session's own player.
+
+## Pen and touch
+
+Moonlight sends a tablet's touch and pen to Sunshine, which injects them as
+real Windows touch and pen input (pressure, tilt, hover) when its *native
+pen/touch* setting is on (the default; `native_pen_touch` in
+`sunshine.conf`). When it is off, they arrive as mouse input. `SelfTest`
+reports the setting (`Sunshine native pen/touch`) and warns when it is
+disabled. The agent never changes it.
 
 ## Sunshine
 

@@ -8,6 +8,7 @@ import { Alert, Button, ConfirmDialog, CopyButton, Empty, ErrorAlert, Field, Loa
 import { useAsync, useDebounced, useEvent } from '../../lib/hooks.js';
 import { pcStatus } from '../../lib/status.js';
 import { formatRelative } from '../../lib/time.js';
+import { HINTS } from '../../lib/inputHints.js';
 
 export default function Pcs() {
   const { api } = useApp();
@@ -341,16 +342,16 @@ function PcForm({ pc, onClose, onSaved }) {
     >
       <form id="pc-form" className="form-grid" onSubmit={submit}>
         <Field label="Name">
-          <input className="input" required maxLength={64} value={form.name} onChange={set('name')} placeholder="Living room PC" />
+          <input className="input" {...HINTS.name} required maxLength={64} value={form.name} onChange={set('name')} placeholder="Living room PC" />
         </Field>
         <Field label="Short name" hint="2-16 lowercase letters, digits, dashes. Used in alias and peer names.">
-          <input className="input mono" required pattern="[a-z0-9][a-z0-9-]{1,15}" value={form.slug} onChange={set('slug')} placeholder="pc10" />
+          <input className="input mono" {...HINTS.code} required pattern="[a-z0-9][a-z0-9-]{1,15}" value={form.slug} onChange={set('slug')} placeholder="pc10" />
         </Field>
         <Field label="IP address">
-          <input className="input mono" required value={form.ipAddress} onChange={set('ipAddress')} placeholder="10.10.50.10" />
+          <input className="input mono" {...HINTS.ipv4} required value={form.ipAddress} onChange={set('ipAddress')} placeholder="10.10.50.10" />
         </Field>
         <Field label="MAC address" hint="For Wake-on-LAN.">
-          <input className="input mono" required value={form.macAddress} onChange={set('macAddress')} placeholder="AA:BB:CC:DD:EE:FF" />
+          <input className="input mono" {...HINTS.code} required value={form.macAddress} onChange={set('macAddress')} placeholder="AA:BB:CC:DD:EE:FF" />
         </Field>
         <Field label="CPU">
           <input className="input" value={form.cpu} maxLength={120} onChange={set('cpu')} placeholder="Ryzen 7 7800X3D" />
@@ -359,13 +360,13 @@ function PcForm({ pc, onClose, onSaved }) {
           <input className="input" value={form.gpu} maxLength={120} onChange={set('gpu')} placeholder="RTX 4070 Super" />
         </Field>
         <Field label="RAM (GB)">
-          <input className="input" type="number" min={1} max={4096} value={form.ramGb} onChange={set('ramGb')} />
+          <input className="input" type="number" {...HINTS.number} min={1} max={4096} value={form.ramGb} onChange={set('ramGb')} />
         </Field>
         <Field label="Sort order">
-          <input className="input" type="number" min={0} value={form.sortOrder} onChange={set('sortOrder')} />
+          <input className="input" type="number" {...HINTS.number} min={0} value={form.sortOrder} onChange={set('sortOrder')} />
         </Field>
         <Field label="Notes" className="span-2">
-          <input className="input" value={form.notes} maxLength={500} onChange={set('notes')} placeholder="Shown on the fleet card" />
+          <input className="input" {...HINTS.text} value={form.notes} maxLength={500} onChange={set('notes')} placeholder="Shown on the fleet card" />
         </Field>
         <label className="check span-2">
           <input type="checkbox" checked={form.enabled} onChange={set('enabled')} /> Enabled (bookable)
@@ -384,7 +385,7 @@ function PcForm({ pc, onClose, onSaved }) {
               </select>
             </Field>
             <Field label="Agent port" hint="Default 47800.">
-              <input className="input" type="number" min={1} max={65535} value={form.agentPort} onChange={set('agentPort')} />
+              <input className="input" type="number" {...HINTS.number} min={1} max={65535} value={form.agentPort} onChange={set('agentPort')} />
             </Field>
             <Field label="Agent token" hint={pc?.hasCustomAgentToken ? 'Set. Leave empty to keep it.' : 'Empty = AGENT_SHARED_SECRET.'}>
               <input className="input mono" type="password" autoComplete="new-password" value={form.agentToken} onChange={set('agentToken')} disabled={form.clearAgentToken} />
@@ -395,16 +396,16 @@ function PcForm({ pc, onClose, onSaved }) {
               </label>
             ) : null}
             <Field label="Sunshine port" hint="Default 47990 (never opened to players).">
-              <input className="input" type="number" min={1} max={65535} value={form.sunshinePort} onChange={set('sunshinePort')} />
+              <input className="input" type="number" {...HINTS.number} min={1} max={65535} value={form.sunshinePort} onChange={set('sunshinePort')} />
             </Field>
             <Field label="Sunshine username" hint="Empty = SUNSHINE_DEFAULT_USERNAME.">
-              <input className="input" value={form.sunshineUsername} onChange={set('sunshineUsername')} autoComplete="off" />
+              <input className="input" {...HINTS.code} value={form.sunshineUsername} onChange={set('sunshineUsername')} autoComplete="off" />
             </Field>
             <Field label="Sunshine password" hint={pc?.hasCustomSunshinePassword ? 'Set. Leave empty to keep it.' : 'Empty = SUNSHINE_DEFAULT_PASSWORD.'}>
               <input className="input" type="password" autoComplete="new-password" value={form.sunshinePassword} onChange={set('sunshinePassword')} disabled={form.clearSunshinePassword} />
             </Field>
             <Field label="Sunshine cert SHA-256" hint="Optional pin for Sunshine's self-signed certificate.">
-              <input className="input mono" value={form.sunshineCertSha256} onChange={set('sunshineCertSha256')} />
+              <input className="input mono" {...HINTS.code} value={form.sunshineCertSha256} onChange={set('sunshineCertSha256')} />
             </Field>
             {pc?.hasCustomSunshinePassword ? (
               <label className="check span-2">
@@ -412,7 +413,7 @@ function PcForm({ pc, onClose, onSaved }) {
               </label>
             ) : null}
             <Field label="OPNsense alias" className="span-2" hint={pc ? 'Set when the PC was added.' : 'Empty = tcn_pc_<short name>. Must already exist on OPNsense (type Host).'}>
-              <input className="input mono" value={form.firewallAlias} onChange={set('firewallAlias')} disabled={Boolean(pc)} />
+              <input className="input mono" {...HINTS.code} value={form.firewallAlias} onChange={set('firewallAlias')} disabled={Boolean(pc)} />
             </Field>
           </>
         ) : null}

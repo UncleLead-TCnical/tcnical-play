@@ -8,6 +8,7 @@ import { Avatar, Button, ConfirmDialog, Empty, ErrorAlert, Field, LoadingBlock, 
 import { useAsync } from '../../lib/hooks.js';
 import { USER_STATUS } from '../../lib/status.js';
 import { formatRelative } from '../../lib/time.js';
+import { HINTS } from '../../lib/inputHints.js';
 
 export default function Users() {
   return (
@@ -229,7 +230,7 @@ function Allowlist() {
       </div>
       <form className="row" onSubmit={add} style={{ alignItems: 'flex-end' }}>
         <Field label="Email" className="grow">
-          <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="kid@gmail.com" />
+          <input className="input" {...HINTS.email} enterKeyHint="next" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="kid@gmail.com" />
         </Field>
         <Field label="Role">
           <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
@@ -238,7 +239,7 @@ function Allowlist() {
           </select>
         </Field>
         <Field label="Note" className="grow">
-          <input className="input" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="optional" />
+          <input className="input" {...HINTS.text} enterKeyHint="done" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="optional" />
         </Field>
         <Button type="submit" variant="primary" icon="plus" loading={busy}>
           Add

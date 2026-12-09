@@ -83,6 +83,11 @@ export class AgentAdapter {
     return this.call(pc, 'POST', '/sunshine/pair', { sessionId, pin, clientName, peerAddress: peerAddress ?? null }, { timeoutMs: 60_000 });
   }
 
+  /** Opens or hides a keyboard on the player's desktop (agent 1.2+, capability "host-keyboard"). */
+  toggleKeyboard(pc, { sessionId, username, keyboard }) {
+    return this.call(pc, 'POST', '/session/keyboard', { sessionId, username, keyboard }, { timeoutMs: 25_000 });
+  }
+
   unpairSunshine(pc, { sessionId, mode, clientUuid, clientName }) {
     return this.call(pc, 'POST', '/sunshine/unpair', { sessionId, mode, clientUuid: clientUuid ?? null, clientName: clientName ?? null });
   }

@@ -85,6 +85,13 @@ export class FakeAgent {
   }
   async prepareSession(pc, a) { this.check('prepareSession', a); this.#up(pc); const created = !this.users.has(a.username); this.users.set(a.username, a.displayName); return { ok: true, username: a.username, created }; }
   async teardownSession(pc, a) { this.check('teardownSession', a); this.#up(pc); this.teardowns.push(a); return { ok: true, loggedOff: true }; }
+  async toggleKeyboard(pc, a) {
+    this.check('toggleKeyboard', a);
+    this.#up(pc);
+    // keyboardSignedIn = false: the player's Windows sign-in has not finished yet
+    if (this.keyboardSignedIn === false) throw new UpstreamError('agent', 'not signed in', { status: 409, body: { ok: false, error: 'PLAYER_NOT_SIGNED_IN' } });
+    return { ok: true, keyboard: a.keyboard, skipped: false };
+  }
   async pairSunshine(pc, a) {
     this.check('pairSunshine', a);
     this.#up(pc);

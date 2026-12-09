@@ -18,6 +18,7 @@ import { useAsync, useDebounced, useEvent } from '../../lib/hooks.js';
 import { fillPath, qs } from '../../lib/api.js';
 import { pcStatus } from '../../lib/status.js';
 import { formatDateTime } from '../../lib/time.js';
+import { HINTS } from '../../lib/inputHints.js';
 
 export const PLUGIN_ID = 'wol-power';
 
@@ -244,7 +245,7 @@ function PowerSettings({ pc, plugin, api, onSaved }) {
         <input type="checkbox" checked={f.autoShutdown} onChange={(e) => setForm({ ...f, autoShutdown: e.target.checked })} /> Shut down after sessions
       </label>
       <Field label="Idle minutes before shutdown" hint={`Default ${data.defaults?.shutdownDelayMinutes ?? '–'}`}>
-        <input className="input" type="number" min={0} max={1440} value={f.shutdownDelayMinutes} onChange={(e) => setForm({ ...f, shutdownDelayMinutes: e.target.value })} style={{ width: 120 }} />
+        <input className="input" type="number" {...HINTS.number} min={0} max={1440} value={f.shutdownDelayMinutes} onChange={(e) => setForm({ ...f, shutdownDelayMinutes: e.target.value })} style={{ width: 120 }} />
       </Field>
       <Button size="sm" variant="primary" loading={busy} onClick={() => save(false)}>
         Save

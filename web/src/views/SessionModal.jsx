@@ -10,6 +10,8 @@
 import { useEffect, useState } from 'react';
 import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
+import { useUiProfile } from '../UiProfileContext.jsx';
+import { HINTS } from '../lib/inputHints.js';
 import { Alert, Button, ConfirmDialog, CopyButton, Field, LoadingBlock, Modal, Pill } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
 import { useEvent, useNow } from '../lib/hooks.js';
@@ -137,6 +139,8 @@ function ActiveSession({ session, onChange, onEnded }) {
   const [pairError, setPairError] = useState(null);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [ending, setEnding] = useState(false);
+  const ui = useUiProfile();
+  const [kbBusy, setKbBusy] = useState(null);
 
   const secondsLeft = session.endsAt ? Math.max(0, Math.floor((session.endsAt - now) / 1000)) : session.secondsLeft;
   const warnAt = (app.app?.sessionWarningMinutes ?? 10) * 60;
@@ -167,6 +171,17 @@ function ActiveSession({ session, onChange, onEnded }) {
       setPairError(err);
     } finally {
       setPairing(false);
+    }
+  }
+
+  async function hostKeyboard(keyboard) {
+    setKbBusy(keyboard);
+    try {
+      await api.post(`/api/sessions/${session.id}/keyboard`, { keyboard });
+    } catch (err) {
+      toast.error(err, 'Could not open the keyboard on the PC');
+    } finally {
+      setKbBusy(null);
     }
   }
 
@@ -270,10 +285,8 @@ function ActiveSession({ session, onChange, onEnded }) {
                 <div className="row">
                   <input
                     className="input pin"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="\d{4}"
-                    maxLength={4}
+                    {...HINTS.pin}
+                    enterKeyHint="go"
                     value={pin}
                     onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     aria-label="Moonlight PIN"
@@ -288,6 +301,29 @@ function ActiveSession({ session, onChange, onEnded }) {
           ) : (
             <Alert kind="success">Moonlight is paired with this PC for this session.</Alert>
           )}
+
+          {ui.profile === 'tablet' || session.hostKeyboard ? (
+            <section className="panel stack tight" aria-label="Typing on the PC">
+              <div className="row small muted">
+                <Icon name="keyboard" size={15} />
+                No keyboard?
+              </div>
+              <p className="small">
+                In Moonlight, tap the screen with <strong>three fingers</strong> to type with this device&apos;s keyboard.
+                {session.hostKeyboard ? ' Or open a keyboard on the PC itself (tap again to hide it):' : null}
+              </p>
+              {session.hostKeyboard ? (
+                <div className="row">
+                  <Button icon="keyboard" loading={kbBusy === 'touch'} disabled={Boolean(kbBusy)} onClick={() => hostKeyboard('touch')}>
+                    Keyboard on the PC
+                  </Button>
+                  <Button variant="ghost" loading={kbBusy === 'osk'} disabled={Boolean(kbBusy)} onClick={() => hostKeyboard('osk')}>
+                    On-Screen Keyboard
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </div>
 

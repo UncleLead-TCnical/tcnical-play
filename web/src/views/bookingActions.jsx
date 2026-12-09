@@ -11,6 +11,7 @@ import { useAsync, useNow } from '../lib/hooks.js';
 import { bookingStatus } from '../lib/status.js';
 import { formatDateTime, formatDuration, formatRange, fromLocalInput, MINUTE, toLocalInput } from '../lib/time.js';
 import { canStart, EARLY_START_MINUTES, validateDraft } from '../lib/booking.js';
+import { HINTS } from '../lib/inputHints.js';
 
 /** Start the session for a booking and open the session modal. */
 export function useStartSession() {
@@ -149,7 +150,7 @@ export function BookingDialog({ draft, pcs, onClose, onCreated }) {
           </Field>
         ) : null}
         <Field label="Note (optional)" className="span-2">
-          <input className="input" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Ranked match with friends" />
+          <input className="input" {...HINTS.text} enterKeyHint="done" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Ranked match with friends" />
         </Field>
       </form>
       {startsAt !== null && endsAt !== null ? (

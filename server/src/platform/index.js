@@ -13,6 +13,8 @@
  *   assertSessionsSupported(pc)         throws an AppError when sessions cannot run on this host
  *   capabilities(health)                string[] the host reported (from GET /health), [] if unknown
  *   supportsInputProfile(health)        boolean: host can apply tablet/handheld helpers
+ *   supportsHostKeyboard(health)        boolean: the player can open a keyboard on the host
+ *                                       desktop from the portal (POST /session/keyboard)
  *   prepareFields({ inputProfile })     extra body fields for the session-prepare call;
  *                                       {} when nothing should be sent (keeps old agents' payload)
  *
@@ -23,7 +25,7 @@ import { WindowsHostPlatform } from './windows.js';
 import { LinuxHostPlatform } from './linux.js';
 import { INPUT_PROFILES } from './constants.js';
 
-export { CAP_INPUT_PROFILE, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
+export { CAP_HOST_KEYBOARD, CAP_INPUT_PROFILE, HOST_KEYBOARDS, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
 
 /** One platform instance per OS, sharing the loaded config. */
 export function createPlatforms(config) {

@@ -89,7 +89,14 @@ export function applyProfileToDocument(profile, doc = globalThis.document) {
   doc.documentElement.dataset.uiProfile = profile;
 }
 
-/** Last input modality ('pointer' | 'touch' | 'keyboard' | 'gamepad') for focus styling. */
+/** Input modality for a pointer event: a stylus is 'pen', a finger 'touch', anything else 'pointer'. */
+export function modalityForPointer(pointerType) {
+  if (pointerType === 'pen') return 'pen';
+  if (pointerType === 'touch') return 'touch';
+  return 'pointer';
+}
+
+/** Last input modality ('pointer' | 'touch' | 'pen' | 'keyboard' | 'gamepad') for focus styling. */
 export function setInputModality(modality, doc = globalThis.document) {
   if (doc?.documentElement && doc.documentElement.dataset.input !== modality) doc.documentElement.dataset.input = modality;
 }

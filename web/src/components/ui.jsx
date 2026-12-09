@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import { linkClick } from '../lib/router.js';
+import { avoidKeyboardOnOpen } from '../lib/virtualKeyboard.js';
 
 export function Button({ variant, size, block, icon, loading, children, className = '', type = 'button', ...rest }) {
   const cls = ['btn', variant, size, block ? 'block' : '', !children && icon ? 'icon' : '', className].filter(Boolean).join(' ');
@@ -109,8 +110,10 @@ export function Modal({ title, subtitle, onClose, children, footer, wide, locked
   useEffect(() => {
     const prev = document.activeElement;
     const node = ref.current;
-    const focusable = node?.querySelector('[data-autofocus], input, select, textarea, button:not([data-close])');
-    (focusable ?? node)?.focus?.();
+    // On a touch tablet, do not pop the on-screen keyboard over a dialog that just opened.
+    const selector = avoidKeyboardOnOpen(document) ? '[data-autofocus]' : '[data-autofocus], input, select, textarea, button:not([data-close])';
+    const focusable = node?.querySelector(selector);
+    (focusable ?? node)?.focus?.({ preventScroll: true });
     const onKey = (e) => {
       if (e.key === 'Escape' && !locked) onClose?.();
     };

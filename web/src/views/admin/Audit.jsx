@@ -8,6 +8,7 @@ import { Button, Empty, ErrorAlert, Field, LoadingBlock, Pill } from '../../comp
 import { useAsync, useEvent } from '../../lib/hooks.js';
 import { qs } from '../../lib/api.js';
 import { formatDateTime } from '../../lib/time.js';
+import { HINTS } from '../../lib/inputHints.js';
 
 const SEVERITY = { info: 'blue', warn: 'amber', error: 'red' };
 
@@ -67,7 +68,7 @@ export default function Audit() {
         }}
       >
         <Field label="Action starts with">
-          <input className="input mono" value={action} onChange={(e) => setAction(e.target.value)} placeholder="session.revoke" />
+          <input className="input mono" {...HINTS.code} enterKeyHint="search" value={action} onChange={(e) => setAction(e.target.value)} placeholder="session.revoke" />
         </Field>
         <Field label="Severity">
           <select className="input" value={severity} onChange={(e) => setSeverity(e.target.value)}>

@@ -10,7 +10,7 @@ profiles.
 | Profile | What the player gets |
 |---------|----------------------|
 | `standard` | the desktop layout, unchanged |
-| `tablet` | 48 px touch targets, 16 px inputs (no zoom-on-focus), bottom quick-action bar, controller navigation, optional touch keyboard on the gaming PC |
+| `tablet` | 48 px touch targets, 16 px inputs (no zoom-on-focus), pressed states instead of hover, bottom quick-action bar with a Keyboard button, on-screen keyboard handling, pen support, controller navigation, optional touch keyboard on the gaming PC |
 
 ## Which profile a device uses
 
@@ -58,8 +58,65 @@ get `inputProfile: null`.
 - `touch-action: manipulation` (no double-tap zoom delay) and
   `overscroll-behavior` contain (no pull-to-refresh while scrolling a list).
 - **Quick-action bar** (`QuickActionBar.jsx`), fixed to the bottom and inside
-  the safe area: Fleet, Book, Bookings, the live session, Keyboard (when a
-  controller is connected) and Display. It is not rendered in `standard`.
+  the safe area: Fleet, Book, Bookings, the live session, Keyboard and
+  Display. It is not rendered in `standard`, and hides while the on-screen
+  keyboard is open.
+
+## No physical keyboard
+
+Tablets are often used without a keyboard. The portal and the stream both
+work with the device's on-screen keyboard.
+
+**In the portal** (`web/src/lib/virtualKeyboard.js`, `web/src/lib/inputHints.js`):
+
+- Every text field asks for the right on-screen keyboard (`inputMode`):
+  number pad for the Moonlight PIN and minutes, `@` keyboard for e-mail
+  addresses, digits and dot for IP addresses. Codes, slugs and addresses
+  switch off auto-capitalisation, autocorrect and spell check; free text
+  keeps them. The Enter key is labelled for what it does (`enterKeyHint`:
+  *Go* on the PIN, *Search* on filters, *Done* on notes).
+- Opening a dialog by touch or pen does **not** focus its first text field,
+  so the keyboard does not slide over a dialog you have not read yet. Tap
+  the field when you want to type. Keyboard and controller users still get
+  the first field focused.
+- While the on-screen keyboard is open, `<html data-vkb="open">` and
+  `--vkb-inset` (the pixels it covers) are set: the quick-action bar hides,
+  dialogs end above the keyboard with their buttons pinned to the bottom,
+  and the focused field is scrolled into view. Chrome and Edge on Android
+  resize the page themselves (`interactive-widget=resizes-content` in
+  `index.html`); Safari on iPad and Firefox need the measurement.
+- The quick-action bar's **Keyboard** button focuses the first text field
+  of the open dialog or page, which brings up the keyboard. With no field on
+  the page it says how to type on the PC instead.
+
+**On the gaming PC, while streaming:**
+
+- **Moonlight**: tap the stream with **three fingers** to open the tablet's
+  own keyboard; what you type goes to the PC. This always works and needs
+  nothing on the PC.
+- **Keyboard on the PC** (session dialog, needs `HOST_TOUCH_HELPERS=true`
+  and agent 1.2): *Keyboard on the PC* opens or hides the Windows touch
+  keyboard, *On-Screen Keyboard* the classic one (a movable window, good with
+  a pen). The session's `hostKeyboard` says whether this PC offers it, and
+  only the session's player can use it (`POST /api/sessions/:id/keyboard`).
+- **Automatic**: with the tablet profile the touch keyboard also opens by
+  itself when you tap a text field in the stream (see *Host side* below).
+
+## Pen / stylus
+
+- **Portal.** Pen taps are their own input type (`<html data-input="pen">`,
+  set before the tapped control's handlers run). Nothing depends on hover:
+  every control has a pressed state, hover looks do not stick after a tap,
+  and touch targets are 44 to 48 px. A focused control gets a visible ring.
+  On the booking calendar a **pen stroke selects a time range** while a
+  finger scrolls; after switching from pen to finger, the first finger swipe
+  on the calendar may still select instead of scrolling (browsers decide
+  scrolling before the page sees the new input type).
+- **Stream.** Moonlight passes pen pressure, tilt and hover to Sunshine,
+  which injects real Windows pen input when *native pen/touch* is on (the
+  default). The agent's `SelfTest` reports the setting. Ink in Windows
+  Ink-aware apps (Whiteboard, OneNote, Krita) then works as on a pen
+  display.
 
 ## Controller
 
@@ -92,7 +149,9 @@ Moonlight sends the controller to Sunshine directly.
 
 With `HOST_TOUCH_HELPERS=true` and agent 1.1, a session started from a
 tablet-profile device turns on the Windows touch keyboard for that player
-only (auto-open on text fields plus the taskbar button). See
+only (auto-open on text fields plus the taskbar button; agent 1.2 also sets
+*Always*, so it opens even when the PC has a keyboard plugged in). Agent 1.2
+adds the on-demand keyboard described under *No physical keyboard*. See
 [AGENT.md](AGENT.md#input-profiles-agent-11). The admin console shows what
 each agent supports under `hostCapabilities`.
 
@@ -150,14 +209,44 @@ module and an agent, without changing the session flow.
 
    ```powershell
    Get-ItemProperty 'HKCU:\Software\Microsoft\TabletTip\1.7' |
-       Select-Object EnableDesktopModeAutoInvoke, TipbandDesiredVisibility   # both 1
+       Select-Object EnableDesktopModeAutoInvoke, TipbandDesiredVisibility, TouchKeyboardTapInvoke   # 1, 1, 2
    ```
 
    Tapping a text field in the stream opens the touch keyboard. A session
-   from a `standard` device removes both values again.
+   from a `standard` device removes the values again.
 
    **Rollback:** set `HOST_TOUCH_HELPERS=false` (the agent is then never
    asked), or put agent 1.0 back the same way.
+7. **No keyboard, on a tablet** (Android tablet such as a Galaxy Tab S8, or
+   an iPad, no keyboard cover attached):
+   - Open *Book*, tap a free slot, then tap the booking dialog's note
+     field: the keyboard starts with a capital letter (an admin's e-mail
+     field on *Users* shows the `@` keyboard). The dialog's buttons stay above the keyboard and the quick bar
+     hides; close the keyboard and the bar returns.
+   - Open a dialog with a text field by touch: the keyboard does **not**
+     open until you tap the field. Tap *Keyboard* in the quick bar: the
+     first field is focused and the keyboard opens.
+   - In the session dialog, the PIN field opens the number pad with a *Go*
+     key.
+8. **Keyboard on the PC** (agent 1.2, `HOST_TOUCH_HELPERS=true`). Upgrade the
+   agent as in step 6; *Check* the PC: `hostCapabilities` lists
+   `host-keyboard`. Start a session from the tablet, connect in Moonlight,
+   then in the portal's session dialog tap *Keyboard on the PC*: the touch
+   keyboard appears in the stream (the first tap may only start it on some
+   Windows builds; tap again). Tap again to hide it. *On-Screen Keyboard*
+   opens the classic keyboard window; tap again to close it. No console
+   window flashes. The agent log shows `Toggled the touch keyboard for ...`.
+   Also check the Moonlight route: three-finger tap opens the tablet's own
+   keyboard and typing reaches the PC.
+9. **Pen** (Galaxy Tab S8 with S Pen, iPad with Apple Pencil, or a Surface):
+   - Portal: tap buttons and menu items with the pen: each shows a pressed
+     state and works on the first tap; nothing needs hover. On *Book*, tap
+     the calendar once with the pen, then drag with the pen down a PC's
+     column: a booking draft for that range appears. Swipe with a finger:
+     the calendar scrolls.
+   - Stream: run the agent's `SelfTest`; it should report `Sunshine native
+     pen/touch` as enabled. In Moonlight, open Windows Whiteboard or Paint and
+     draw: lines follow pen pressure, and the pen's hover moves the cursor.
 
 ## Linux: what remains
 

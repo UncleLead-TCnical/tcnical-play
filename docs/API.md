@@ -47,6 +47,7 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
 | POST | `/api/sessions/:id/pair` | `{ pin: "1234" }` | forwards the Moonlight PIN to Sunshine; `400 PIN_REJECTED`, max 5 attempts |
+| POST | `/api/sessions/:id/keyboard` | `{ keyboard: "touch" \| "osk" }` (default `touch`) | session player only: opens or hides the Windows touch keyboard (`touch`) or On-Screen Keyboard (`osk`) on the PC. Needs `HOST_TOUCH_HELPERS=true` and agent 1.2+; the session's `hostKeyboard` says whether it is available. `409 HOST_KEYBOARD_UNSUPPORTED`, `409 PLAYER_NOT_SIGNED_IN`, `409 SESSION_NOT_ACTIVE` |
 | POST | `/api/sessions/:id/disconnect` | – | ends the session and revokes access; returns the session (`ended`, or `ending` while a retry is pending) |
 
 Session errors: `409 NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / PC_BOOKED_SOON / QUOTA_EXHAUSTED`, `503 POOL_EXHAUSTED`.
@@ -117,9 +118,10 @@ otherwise `AGENT_SHARED_SECRET`.
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"` |
+| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features: `"input-profile"` (1.1+), `"host-keyboard"` (1.2+) |
 | POST | `/session/prepare` | `{ sessionId, username, displayName, inputProfile }` | `{ ok, username, created, inputProfile }`: `New-LocalUser -FullName displayName`, member of `Users`. `inputProfile` (optional, agent 1.1+, sent only with `HOST_TOUCH_HELPERS=true`): `"tablet"` turns on the touch keyboard helpers for the player, `"standard"` removes them; the response echoes `{ requested, applied, deferred, error }` and never fails the prepare |
 | POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff }` |
+| POST | `/session/keyboard` | `{ sessionId, username, keyboard }` | `{ ok, keyboard, skipped }`: agent 1.2+ (capability `"host-keyboard"`). Opens or hides a keyboard on the player's desktop: `keyboard` `"touch"` (Windows touch keyboard, TabTip) or `"osk"` (On-Screen Keyboard). Runs in the player's session without a console window; a second call within 1.5 s is `skipped`. Errors: 404 `USER_NOT_MANAGED`, 409 `PLAYER_NOT_SIGNED_IN`, 502 `HOST_KEYBOARD_FAILED` |
 | POST | `/sunshine/pair` | `{ sessionId, pin, clientName, peerAddress, pairingId }` | `{ ok, clientUuid }`. `peerAddress` (agent 1.1.1+) is the session's WireGuard address: on Sunshine 2026.x the PIN goes to the pending Moonlight request from that address (`GET /api/pin`, posted with its `pairing_id`); `pairingId` (optional) picks one explicitly. Errors: HTTP 400 `PIN_REJECTED` (wrong/expired PIN), 409 `NO_PENDING_PAIRING`, `PAIRING_NOT_FOUND`, `MULTIPLE_PENDING_PAIRINGS`, `PAIRING_TIMEOUT` (Sunshine took the PIN but Moonlight did not finish the handshake within 30 s) |
 | POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all", clientUuid, clientName }` | `{ ok, removed }` |
 | POST | `/sunshine/close-app` | `{ sessionId }` | `{ ok }` |

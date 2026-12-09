@@ -34,7 +34,7 @@ import { minutes } from '../lib/time.js';
 import { toUserSnapshot } from './users.js';
 import { toPcSnapshot } from './pcs.js';
 import { toBookingSnapshot } from './bookings.js';
-import { createPlatforms, hostPlatformFor, normalizeInputProfile } from '../platform/index.js';
+import { createPlatforms, HOST_KEYBOARDS, hostPlatformFor, normalizeInputProfile } from '../platform/index.js';
 
 /** Short tunnel/file name for a session: "<windows username><session id>.conf". */
 function sessionConfigFileName(s, u, pc) {
@@ -112,6 +112,7 @@ export class SessionService {
       sunshinePaired: Boolean(s.sunshine_paired_at),
       windowsUsername: owner ? s.windows_username ?? u?.windows_username ?? null : null,
       inputProfile: s.input_profile ?? null,
+      hostKeyboard: Boolean(owner && s.status === 'active' && pc && this.#hostKeyboardSupported(pc)),
       revocation: viewer?.role === 'admin'
         ? {
             firewallRevokedAt: s.firewall_revoked_at,
@@ -402,6 +403,42 @@ export class SessionService {
     this.audit.write({ action: 'session.sunshine_paired', actorUserId: viewer.id, targetType: 'session', targetId: s.id, details: { clientUuid, clientName: s.sunshine_client_name } });
     this.#push(this.get(s.id));
     return this.toDto(this.get(s.id), viewer);
+  }
+
+  #hostKeyboardSupported(pc) {
+    let health = null;
+    try {
+      health = pc.last_heartbeat ? JSON.parse(pc.last_heartbeat) : null;
+    } catch {
+      health = null;
+    }
+    return hostPlatformFor(this.platforms, pc).supportsHostKeyboard(health);
+  }
+
+  /**
+   * Opens or hides a keyboard on the gaming PC's desktop for a player without a
+   * physical keyboard: 'touch' (Windows touch keyboard) or 'osk' (On-Screen
+   * Keyboard). Each call toggles. Only the session's own player can use it.
+   */
+  async toggleHostKeyboard(id, viewer, keyboard = 'touch') {
+    const s = this.getOrThrow(id);
+    if (s.user_id !== viewer.id) throw forbidden('This is not your session.');
+    if (s.status !== 'active') throw conflict('SESSION_NOT_ACTIVE', 'The keyboard can be opened only during an active session.');
+    if (!HOST_KEYBOARDS.includes(keyboard)) throw badRequest('INVALID_KEYBOARD', 'Unknown keyboard.');
+    const pc = this.pcs.getOrThrow(s.pc_id);
+    if (!this.#hostKeyboardSupported(pc)) {
+      throw conflict('HOST_KEYBOARD_UNSUPPORTED', 'This PC cannot open a keyboard from the portal. In Moonlight, tap with three fingers to type with your device keyboard.');
+    }
+    const username = s.windows_username ?? this.users.get(s.user_id)?.windows_username;
+    try {
+      const res = await this.agent.toggleKeyboard(pc, { sessionId: s.id, username, keyboard });
+      this.logger?.info?.({ sessionId: s.id, keyboard, skipped: Boolean(res.skipped) }, 'host keyboard toggled');
+      return { ok: true, keyboard, skipped: Boolean(res.skipped) };
+    } catch (err) {
+      const code = err?.body?.error;
+      if (code === 'PLAYER_NOT_SIGNED_IN') throw conflict(code, 'Windows is still signing you in on the PC. Try again in a moment.');
+      throw err;
+    }
   }
 
   /** Move the scheduled end earlier (quota or admin). Never extends. */

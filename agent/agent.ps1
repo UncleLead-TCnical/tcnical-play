@@ -19,7 +19,8 @@
         GET  /health
         POST /session/prepare     { sessionId, username, displayName }
         POST /session/teardown    { sessionId, username }
-        POST /sunshine/pair       { sessionId, pin, clientName }
+        POST /session/keyboard    { sessionId, username, keyboard }
+        POST /sunshine/pair       { sessionId, pin, clientName, peerAddress }
         POST /sunshine/unpair     { sessionId, mode, clientUuid, clientName }
         POST /sunshine/close-app  { sessionId }
         POST /power/shutdown      { delaySeconds, message }
@@ -67,7 +68,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.2'
+$AgentVersion = '1.2.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -101,6 +102,7 @@ $script:Routes = @{
     'GET /health'              = 'Invoke-TcnHealth'
     'POST /session/prepare'    = 'Invoke-TcnSessionPrepare'
     'POST /session/teardown'   = 'Invoke-TcnSessionTeardown'
+    'POST /session/keyboard'   = 'Invoke-TcnSessionKeyboard'
     'POST /sunshine/pair'      = 'Invoke-TcnSunshinePair'
     'POST /sunshine/unpair'    = 'Invoke-TcnSunshineUnpair'
     'POST /sunshine/close-app' = 'Invoke-TcnSunshineCloseApp'
@@ -372,6 +374,102 @@ namespace TcnNative
 
         // Moves a disconnected session onto the console (needs SYSTEM).
         public static bool ConnectToConsole(int sessionId, int consoleId) { return WTSConnectSessionW(sessionId, consoleId, "", true); }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct STARTUPINFOW
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        static extern bool WTSQueryUserToken(int sessionId, out IntPtr token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool DuplicateTokenEx(IntPtr existingToken, uint desiredAccess, IntPtr tokenAttributes, int impersonationLevel, int tokenType, out IntPtr newToken);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        static extern bool CreateEnvironmentBlock(out IntPtr environment, IntPtr token, bool inherit);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        static extern bool DestroyEnvironmentBlock(IntPtr environment);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool CreateProcessAsUserW(IntPtr token, string applicationName, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment, string currentDirectory, ref STARTUPINFOW startupInfo, out PROCESS_INFORMATION processInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        // Runs a program as the user signed in to sessionId, on that user's
+        // desktop, with no console window (needs SYSTEM). Returns the exit code,
+        // or -1 if it is still running after waitMs.
+        public static int RunAsSessionUser(int sessionId, string applicationName, string commandLine, int waitMs)
+        {
+            IntPtr userToken = IntPtr.Zero;
+            IntPtr primary = IntPtr.Zero;
+            IntPtr env = IntPtr.Zero;
+            PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+            try
+            {
+                if (!WTSQueryUserToken(sessionId, out userToken)) throw new InvalidOperationException("WTSQueryUserToken failed: " + Marshal.GetLastWin32Error());
+                // MAXIMUM_ALLOWED, SecurityImpersonation, TokenPrimary
+                if (!DuplicateTokenEx(userToken, 0x02000000, IntPtr.Zero, 2, 1, out primary)) throw new InvalidOperationException("DuplicateTokenEx failed: " + Marshal.GetLastWin32Error());
+                if (!CreateEnvironmentBlock(out env, primary, false)) env = IntPtr.Zero;
+                STARTUPINFOW si = new STARTUPINFOW();
+                si.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+                si.lpDesktop = "winsta0\\default";
+                si.dwFlags = 1; // STARTF_USESHOWWINDOW
+                si.wShowWindow = 0; // SW_HIDE
+                uint flags = 0x08000000 | 0x00000400; // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+                if (!CreateProcessAsUserW(primary, applicationName, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, flags, env, null, ref si, out pi))
+                {
+                    throw new InvalidOperationException("CreateProcessAsUser failed: " + Marshal.GetLastWin32Error());
+                }
+                if (WaitForSingleObject(pi.hProcess, (uint)Math.Max(0, waitMs)) != 0) return -1;
+                uint code;
+                if (!GetExitCodeProcess(pi.hProcess, out code)) return -1;
+                return (int)code;
+            }
+            finally
+            {
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+                if (primary != IntPtr.Zero) CloseHandle(primary);
+                if (userToken != IntPtr.Zero) CloseHandle(userToken);
+            }
+        }
     }
 
     public static class Lsa
@@ -900,14 +998,19 @@ function Switch-TcnConsoleUser {
 # Input profiles (tablet & handheld mode, docs/TABLET_HANDHELD.md)
 # -----------------------------------------------------------------------------
 # "tablet" turns on the touch keyboard for the player's account: it pops up
-# when a text field gets touch focus (desktop mode auto-invoke) and the
-# keyboard button shows in the taskbar. "standard" removes both values again
-# (Windows defaults). The values live in the player's own hive, which is only
+# when a text field gets touch focus (desktop mode auto-invoke), even when the
+# PC has a physical keyboard plugged in (Windows 11 "Show the touch keyboard:
+# Always"), and the keyboard button shows in the taskbar. "standard" removes
+# the values again (Windows defaults). The values live in the player's own hive, which is only
 # loaded while the player is signed in, so a request that arrives before the
 # sign-in finishes is kept in memory and applied by Invoke-TcnTick.
 $script:InputProfiles = @('standard', 'tablet')
 $script:TabletTipSubKey = 'Software\Microsoft\TabletTip\1.7'
-$script:TabletTipValues = @('EnableDesktopModeAutoInvoke', 'TipbandDesiredVisibility')
+$script:TabletTipValues = [ordered]@{
+    EnableDesktopModeAutoInvoke = 1   # Windows 10/11: open on touch focus in desktop mode
+    TipbandDesiredVisibility    = 1   # keyboard button in the taskbar
+    TouchKeyboardTapInvoke      = 2   # Windows 11: 0 never, 1 when no keyboard attached, 2 always
+}
 $script:PendingInputProfiles = @{}
 
 function Get-TcnUserSid {
@@ -930,11 +1033,11 @@ function Set-TcnInputProfileValues {
     $key = $hive + '\' + $script:TabletTipSubKey
     if ($ProfileName -eq 'tablet') {
         if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
-        foreach ($name in $script:TabletTipValues) {
-            $null = New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value 1 -Force
+        foreach ($name in $script:TabletTipValues.Keys) {
+            $null = New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value $script:TabletTipValues[$name] -Force
         }
     } elseif (Test-Path -LiteralPath $key) {
-        foreach ($name in $script:TabletTipValues) {
+        foreach ($name in @($script:TabletTipValues.Keys)) {
             Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
         }
     }
@@ -1071,6 +1174,7 @@ function Invoke-TcnSessionTeardown {
     $null = Restore-TcnAdminAutoLogon
     $script:PendingAutoLogonRestore = $null
     $script:PendingInputProfiles.Remove($username)
+    $script:LastKeyboardToggle.Remove($username)
 
     $loggedOff = $false
     foreach ($s in @([TcnNative.Wts]::Sessions() | Where-Object { $_.UserName -ieq $username })) {
@@ -1093,6 +1197,85 @@ function Invoke-TcnSessionTeardown {
     Write-TcnUsers $users
     Write-TcnLog 'info' ("Teardown of '{0}' for session {1}: loggedOff={2}." -f $username, $sessionId, $loggedOff)
     return [ordered]@{ ok = $true; loggedOff = $loggedOff }
+}
+
+# -----------------------------------------------------------------------------
+# On-demand keyboard on the player's desktop (tablet without a keyboard)
+# -----------------------------------------------------------------------------
+# The agent runs as SYSTEM in session 0, so it starts a short PowerShell script
+# in the player's own session (CreateProcessAsUser, no console window). The
+# script toggles one of two keyboards; both are uiAccess programs, so they are
+# started with Start-Process (ShellExecute), never CreateProcess directly:
+#   touch  Windows touch keyboard (TabTip): started if it is not running,
+#          otherwise shown/hidden through its ITipInvocation COM interface.
+#   osk    classic On-Screen Keyboard: started, or closed if already open.
+# Nothing from the request reaches the command line except the validated
+# keyboard name.
+$script:KeyboardScript = @'
+$ErrorActionPreference = 'Stop'
+$sid = (Get-Process -Id $PID).SessionId
+if ('__KB__' -eq 'osk') {
+    $p = @(Get-Process -Name osk -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid })
+    if ($p.Count -gt 0) { $p | Stop-Process -Force } else { Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\osk.exe') }
+    exit 0
+}
+if (@(Get-Process -Name TabTip -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid }).Count -eq 0) {
+    Start-Process -FilePath (Join-Path $env:CommonProgramFiles 'microsoft shared\ink\TabTip.exe')
+    exit 0
+}
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("37c994e7-432b-4834-a2f7-dce1f13b834b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ITipInvocation { void Toggle(IntPtr hwnd); }
+[ComImport, Guid("4ce576fa-83dc-4F88-951c-9d0782b4e376")]
+public class TcnUIHostNoLaunch { }
+public static class TcnTip {
+    [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+    public static void Toggle() { ((ITipInvocation)new TcnUIHostNoLaunch()).Toggle(GetDesktopWindow()); }
+}
+"@
+[TcnTip]::Toggle()
+exit 0
+'@
+$script:KeyboardNames = @('touch', 'osk')
+$script:LastKeyboardToggle = @{}
+
+function Invoke-TcnSessionKeyboard {
+    param($Body)
+    $username = Assert-TcnUsername (Get-TcnField $Body 'username')
+    $sessionId = Get-TcnField $Body 'sessionId'
+    $keyboard = [string](Get-TcnField $Body 'keyboard')
+    if (-not $keyboard) { $keyboard = 'touch' }
+    if ($script:KeyboardNames -notcontains $keyboard) { throw (New-TcnError 400 'INVALID_KEYBOARD' "keyboard must be 'touch' or 'osk'.") }
+    $users = Read-TcnUsers
+    if (-not $users.ContainsKey($username)) { throw (New-TcnError 404 'USER_NOT_MANAGED' "'$username' is not a player account of this agent.") }
+    $console = Get-TcnConsoleUser
+    if ($console.SessionId -lt 0 -or $console.UserName -ine $username) {
+        throw (New-TcnError 409 'PLAYER_NOT_SIGNED_IN' "'$username' is not signed in on the console yet.")
+    }
+
+    # A double tap must not open and close the keyboard again at once.
+    $last = $script:LastKeyboardToggle[$username]
+    if ($last -and ((Get-Date) - $last).TotalMilliseconds -lt 1500) {
+        return [ordered]@{ ok = $true; keyboard = $keyboard; skipped = $true }
+    }
+    $script:LastKeyboardToggle[$username] = Get-Date
+
+    $helper = $script:KeyboardScript.Replace('__KB__', $keyboard)
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helper))
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $cmd = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {1}' -f $ps, $encoded
+    try {
+        $code = [TcnNative.Wts]::RunAsSessionUser($console.SessionId, $ps, $cmd, 15000)
+    } catch {
+        throw (New-TcnError 502 'HOST_KEYBOARD_FAILED' ('Could not start the keyboard helper: {0}' -f $_.Exception.Message))
+    }
+    if ($code -ne 0 -and $code -ne -1) {
+        throw (New-TcnError 502 'HOST_KEYBOARD_FAILED' ('The keyboard helper exited with code {0}.' -f $code))
+    }
+    Write-TcnLog 'info' ("Toggled the {0} keyboard for '{1}' (session {2})." -f $keyboard, $username, $sessionId)
+    return [ordered]@{ ok = $true; keyboard = $keyboard; skipped = $false }
 }
 
 # -----------------------------------------------------------------------------
@@ -1454,7 +1637,7 @@ function Invoke-TcnHealth {
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
-        capabilities    = @('input-profile')
+        capabilities    = @('input-profile', 'host-keyboard')
     }
 }
 
@@ -1745,6 +1928,16 @@ function Invoke-TcnSelfTest {
     try {
         $clients = @(Get-TcnSunshineClients)
         & $report $true 'Sunshine API login (TLS 1.2/1.3)' ('{0} paired client(s)' -f $clients.Count)
+        # Pen and touch from a tablet reach Windows as real pen/touch input only
+        # with Sunshine's native pen/touch (default on; absent = default).
+        try {
+            $sunCfg = (Invoke-TcnSunshine -Method 'GET' -Path '/api/config').Data
+            $penTouch = [string](Get-TcnField $sunCfg 'native_pen_touch')
+            if ($penTouch -eq 'disabled') { & $warn 'Sunshine native pen/touch' 'disabled: tablet pens and touch arrive as mouse input; enable it in Sunshine > Configuration > Input' }
+            else { & $report $true 'Sunshine native pen/touch' $(if ($penTouch) { $penTouch } else { 'enabled (default)' }) }
+        } catch {
+            & $warn 'Sunshine native pen/touch' ('could not read the Sunshine config: {0}' -f $_.Exception.Message)
+        }
     } catch {
         & $report $false 'Sunshine API login (TLS 1.2/1.3)' $_.Exception.Message
     }

@@ -1675,6 +1675,70 @@ html[data-ui-profile='tablet'] .page {
   cursor: default;
 }
 
+/* Touch & pen: no hover on these devices, so give every control a visible
+   pressed state instead, and drop hover looks that would "stick" after a tap. */
+html[data-ui-profile='tablet'] .btn:active:not([disabled]),
+html[data-ui-profile='tablet'] .quick-btn:active:not([disabled]),
+html[data-ui-profile='tablet'] .menu-item:active,
+html[data-ui-profile='tablet'] .segmented button:active,
+html[data-ui-profile='tablet'] .tabs [role='tab']:active {
+  transform: scale(0.97);
+  filter: brightness(1.25);
+}
+html[data-ui-profile='tablet'] .pc-card:active {
+  border-color: var(--cyan);
+}
+@media (hover: none) {
+  html[data-ui-profile='tablet'] .pc-card:hover:not(:active) {
+    border-color: var(--card-border);
+  }
+  html[data-ui-profile='tablet'] .table tbody tr:hover {
+    background: transparent;
+  }
+}
+/* Calendar events are tap targets too. */
+html[data-ui-profile='tablet'] .cal-event {
+  min-height: 32px;
+  font-size: 0.85rem;
+}
+/* Pen: after a pen tap, a pen stroke on the calendar selects a time range
+   instead of scrolling it (fingers scroll again after their first touch). */
+html[data-input='pen'] .cal-col:not(.past-day) {
+  touch-action: none;
+}
+/* Pen and touch focus: a clear ring on the control that is being used. */
+html[data-ui-profile='tablet'][data-input='pen'] :focus-visible,
+html[data-ui-profile='tablet'][data-input='touch'] .input:focus,
+html[data-ui-profile='tablet'][data-input='pen'] .input:focus {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+/* On-screen keyboard open (lib/virtualKeyboard.js sets data-vkb and
+   --vkb-inset): the quick bar would sit on top of the keyboard, and dialogs
+   must end above it so their buttons stay reachable. */
+html[data-vkb='open'] .quickbar {
+  display: none;
+}
+html[data-ui-profile='tablet'] .modal-backdrop {
+  bottom: var(--vkb-inset, 0px);
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+}
+html[data-ui-profile='tablet'] .modal {
+  max-height: calc(100dvh - 32px - var(--vkb-inset, 0px));
+  overscroll-behavior: contain;
+}
+html[data-vkb='open'] .modal-backdrop {
+  place-items: end center;
+}
+html[data-vkb='open'] .modal-foot {
+  position: sticky;
+  bottom: 0;
+  padding-top: 12px;
+  background: var(--card);
+  border-top: 1px solid var(--card-border);
+}
+
 /* Controller navigation: a focus ring you can see from the couch. */
 html[data-input='gamepad'] :focus {
   outline: 3px solid var(--cyan);

@@ -56,6 +56,13 @@ export default async function sessionRoutes(app, { services }) {
     return { session: await sessions.pair(sid, request.user, pin) };
   });
 
+  // Opens or hides a keyboard on the PC (tablet without a keyboard); toggles each call.
+  app.post('/sessions/:id/keyboard', { preHandler: requireApproved, config: strict }, async (request) => {
+    const { id: sid } = parse(z.object({ id }), request.params);
+    const { keyboard } = parse(z.object({ keyboard: z.enum(['touch', 'osk']).default('touch') }), request.body ?? {});
+    return sessions.toggleHostKeyboard(sid, request.user, keyboard);
+  });
+
   app.post('/sessions/:id/disconnect', { preHandler: requireApproved }, async (request) => {
     const { id: sid } = parse(z.object({ id }), request.params);
     const s = sessions.getOrThrow(sid);

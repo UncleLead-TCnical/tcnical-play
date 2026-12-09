@@ -7,6 +7,7 @@ import { useApp } from '../AppContext.jsx';
 import { Alert, Button, Field } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
 import { navigate, useLocation } from '../lib/router.js';
+import { HINTS } from '../lib/inputHints.js';
 
 export function BrandMark({ size = 30 }) {
   return (
@@ -186,7 +187,7 @@ export function SetupScreen() {
           error={clean && !valid ? 'Use 1-64 letters, numbers, spaces, dots, apostrophes, dashes or underscores.' : null}
           hint="You can ask an admin to change it later."
         >
-          <input className="input" value={name} maxLength={64} autoComplete="nickname" onChange={(e) => setName(e.target.value)} data-autofocus required />
+          <input className="input" {...HINTS.name} enterKeyHint="done" value={name} maxLength={64} autoComplete="nickname" onChange={(e) => setName(e.target.value)} data-autofocus required />
         </Field>
         <div className="panel small">
           <div className="row between">
