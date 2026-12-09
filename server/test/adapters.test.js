@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OpnsenseAdapter } from '../src/adapters/opnsense.js';
-import { SunshineAdapter, pickPendingPairing } from '../src/adapters/sunshine.js';
+import { SunshineAdapter, pickPendingPairing, PIN_TIMEOUT_MS } from '../src/adapters/sunshine.js';
 import { AgentAdapter } from '../src/adapters/agent.js';
 import { buildClientConfig, buildTunnelName, configFileName } from '../src/adapters/wireguardConfig.js';
 import { loadConfig } from '../src/core/config.js';
 import { verifyAgentSignature } from '../src/core/crypto.js';
 import { dayKey, splitByDay, startOfDay, startOfWeek, zonedTimeToUtc } from '../src/lib/time.js';
 import { validEnv } from './helpers.js';
+import { UpstreamError } from '../src/lib/errors.js';
 
 const config = loadConfig({ env: validEnv({ OPNSENSE_URL: 'https://10.10.10.1', OPNSENSE_WG_SERVER_UUID: 'srv-uuid', AGENT_SHARED_SECRET: 'shh' }) });
 
@@ -130,6 +131,27 @@ test('Sunshine 2026: PIN goes to the pending request from the session peer', asy
   const refused = recorder([{ pairings: [pending.pairings[1]] }, { csrf_token: 't' }, { status: false }]);
   await assert.rejects(new SunshineAdapter({ config, request: refused.request }).submitPin(pc, { pin: '0001', name: 'n', peerAddress: '10.10.50.100' }),
     (err) => err.body?.error === 'PIN_REJECTED');
+});
+
+test('Sunshine 2026: a PIN that Moonlight never completes is PAIRING_TIMEOUT', async () => {
+  const pc = { slug: 'pc10', ip_address: '10.10.50.10', sunshine_port: 47990 };
+  const timeout = new UpstreamError('sunshine', 'POST /api/pin failed: timed out after 30000 ms', { cause: Object.assign(new Error('t'), { name: 'TimeoutError' }) });
+  const { calls, request } = recorder([{ pairings: [{ id: 'b', address: '10.10.50.100' }] }, { csrf_token: 't' }, timeout]);
+  await assert.rejects(new SunshineAdapter({ config, request }).submitPin(pc, { pin: '8557', name: 'n', peerAddress: '10.10.50.100' }),
+    (err) => err.body?.error === 'PAIRING_TIMEOUT');
+  assert.equal(calls[2].timeoutMs, PIN_TIMEOUT_MS);
+  assert.equal(calls[0].timeoutMs, 8000);
+  // other failures (e.g. connection refused) are not turned into a pairing timeout
+  const refused = recorder([{ pairings: [{ id: 'b', address: '10.10.50.100' }] }, { csrf_token: 't' }, new UpstreamError('sunshine', 'ECONNREFUSED')]);
+  await assert.rejects(new SunshineAdapter({ config, request: refused.request }).submitPin(pc, { pin: '8557', name: 'n', peerAddress: '10.10.50.100' }),
+    (err) => err.body?.error !== 'PAIRING_TIMEOUT' && /ECONNREFUSED/.test(err.message));
+});
+
+test('Agent: pairing request allows for the agent waiting on Moonlight', async () => {
+  const { calls, request } = recorder([{ ok: true, clientUuid: 'u' }]);
+  await new AgentAdapter({ config, request }).pairSunshine({ slug: 'pc10', ip_address: '10.10.50.10', agent_port: 47800, agent_token_enc: null }, { sessionId: 1, pin: '1234', clientName: 'n', peerAddress: '10.10.50.100' });
+  assert.ok(calls[0].timeoutMs >= 50_000);
+  assert.deepEqual(JSON.parse(calls[0].body), { sessionId: 1, pin: '1234', clientName: 'n', peerAddress: '10.10.50.100' });
 });
 
 test('pickPendingPairing: pairingId, then peer address, then the only one', () => {

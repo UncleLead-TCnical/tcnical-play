@@ -764,6 +764,7 @@ const PAIRING_USER_ERRORS = {
   PIN_REJECTED: [400, 'Sunshine did not accept that PIN. Start pairing again in Moonlight and enter the new PIN.'],
   NO_PENDING_PAIRING: [409, 'No device is waiting to pair. Connect the VPN, select this PC in Moonlight so it shows a PIN, then enter that PIN.'],
   PAIRING_NOT_FOUND: [409, 'That pairing request is no longer waiting. Start pairing again in Moonlight and enter the new PIN.'],
+  PAIRING_TIMEOUT: [409, 'Moonlight did not finish pairing in time. In Moonlight, cancel, select this PC again and enter the new PIN.'],
   MULTIPLE_PENDING_PAIRINGS: [409, 'More than one device is waiting to pair with this PC. Cancel the others in Moonlight and try again.'],
 };
 

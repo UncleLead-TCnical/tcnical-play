@@ -79,7 +79,8 @@ export class AgentAdapter {
   }
 
   pairSunshine(pc, { sessionId, pin, clientName, peerAddress }) {
-    return this.call(pc, 'POST', '/sunshine/pair', { sessionId, pin, clientName, peerAddress: peerAddress ?? null }, { timeoutMs: 45_000 });
+    // agent: up to 10 s waiting for the request + 30 s for the PIN + 10 s client lookup
+    return this.call(pc, 'POST', '/sunshine/pair', { sessionId, pin, clientName, peerAddress: peerAddress ?? null }, { timeoutMs: 60_000 });
   }
 
   unpairSunshine(pc, { sessionId, mode, clientUuid, clientName }) {

@@ -67,7 +67,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.1'
+$AgentVersion = '1.1.2'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -1118,7 +1118,7 @@ function Get-TcnSunshineCsrf {
 }
 
 function Invoke-TcnSunshine {
-    param([string]$Method, [string]$Path, $Body = $null)
+    param([string]$Method, [string]$Path, $Body = $null, [int]$TimeoutMs = 10000)
     if ((Test-TcnPlaceholder $script:SunshineUser) -or (Test-TcnPlaceholder $script:SunshinePassword)) {
         throw (New-TcnError 503 'SUNSHINE_NOT_CONFIGURED' 'sunshine.username / sunshine.password are not set in agent.config.json.')
     }
@@ -1128,8 +1128,8 @@ function Invoke-TcnSunshine {
     $uri = $script:SunshineUrl.TrimEnd('/') + $Path
     $req = [Net.HttpWebRequest]::Create($uri)
     $req.Method = $Method
-    $req.Timeout = 10000
-    $req.ReadWriteTimeout = 10000
+    $req.Timeout = $TimeoutMs
+    $req.ReadWriteTimeout = $TimeoutMs
     $req.KeepAlive = $false
     $req.Accept = 'application/json'
     $req.ServerCertificateValidationCallback = [TcnNative.Tls]::Callback
@@ -1258,6 +1258,9 @@ function Assert-TcnClientName {
     return $name
 }
 
+# How long POST /api/pin may wait for Moonlight to finish the handshake.
+$script:PinTimeoutMs = 30000
+
 function Invoke-TcnSunshinePair {
     param($Body)
     $pin = [string](Get-TcnField $Body 'pin')
@@ -1290,7 +1293,19 @@ function Invoke-TcnSunshinePair {
         $body = [ordered]@{ pairing_id = $target.id; pin = $pin; name = $clientName }
     }
 
-    $r = Invoke-TcnSunshine -Method 'POST' -Path '/api/pin' -Body $body
+    # Sunshine answers only once Moonlight has finished the handshake. If the
+    # Moonlight dialog was closed meanwhile, the request hangs: report that as
+    # PAIRING_TIMEOUT (the user restarts pairing) instead of SUNSHINE_UNREACHABLE.
+    try {
+        $r = Invoke-TcnSunshine -Method 'POST' -Path '/api/pin' -Body $body -TimeoutMs $script:PinTimeoutMs
+    } catch {
+        $agentErr = Get-TcnInnerException $_ ([TcnNative.AgentHttpException])
+        if ($agentErr -and $agentErr.Code -eq 'SUNSHINE_UNREACHABLE') {
+            Write-TcnLog 'info' ("Sunshine did not finish pairing for session {0} within {1} s." -f $sessionId, [int]($script:PinTimeoutMs / 1000))
+            throw (New-TcnError 409 'PAIRING_TIMEOUT' 'Moonlight did not finish pairing in time. In Moonlight, cancel, select this PC again and enter the new PIN.')
+        }
+        throw
+    }
     if (-not (Test-TcnSunshineStatusTrue $r)) {
         $detail = ([string]$r.Text) -replace '\s+', ' '
         if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }

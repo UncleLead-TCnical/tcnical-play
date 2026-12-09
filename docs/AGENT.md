@@ -105,7 +105,9 @@ self-signed certificate is accepted only on loopback, or pinned with
   name}`. Older Sunshine (no `GET /api/pin`): `POST /api/pin {pin, name}`.
   Then finds the new client's uuid in `/api/clients/list`. Refusal: HTTP 400
   `PIN_REJECTED`; nothing from this session waiting: 409
-  `NO_PENDING_PAIRING`. Without the `pairing_id`, Sunshine 2026.x refuses the
+  `NO_PENDING_PAIRING`; Moonlight did not finish the handshake within 30 s
+  (Sunshine answers `POST /api/pin` only then): 409 `PAIRING_TIMEOUT`. The
+  portal shows these and does not try its direct fallback. Without the `pairing_id`, Sunshine 2026.x refuses the
   PIN and Moonlight's request stays pending, so a retry from the same device
   fails with "A pairing session with this uniqueid already exists".
 - Every state-changing Sunshine call sends `X-CSRF-Token` from

@@ -25,6 +25,9 @@ import { basicAuth, createDispatcher, requestJson } from '../lib/http.js';
 import { decryptSecret } from '../core/crypto.js';
 import { UpstreamError } from '../lib/errors.js';
 
+/** How long POST /api/pin may wait for Moonlight to finish the handshake. */
+export const PIN_TIMEOUT_MS = 30_000;
+
 export class SunshineAdapter {
   constructor({ config, logger, request } = {}) {
     this.config = config;
@@ -51,26 +54,26 @@ export class SunshineAdapter {
     return this.dispatchers.get(key);
   }
 
-  async #raw(pc, method, path, body, { allowStatus = [], headers = {} } = {}) {
+  async #raw(pc, method, path, body, { allowStatus = [], headers = {}, timeoutMs = 8000 } = {}) {
     const { username, password } = this.credentialsFor(pc);
     return this.request('sunshine', {
       url: `https://${pc.ip_address}:${pc.sunshine_port ?? this.config.SUNSHINE_DEFAULT_PORT}${path}`,
       method,
       headers: { authorization: basicAuth(username, password), ...headers },
       body,
-      timeoutMs: 8000,
+      timeoutMs,
       dispatcher: this.#dispatcher(pc),
       allowStatus,
     });
   }
 
-  async #call(pc, method, path, body) {
+  async #call(pc, method, path, body, { timeoutMs } = {}) {
     const headers = {};
     if (method !== 'GET') {
       const token = await this.csrfToken(pc);
       if (token) headers['x-csrf-token'] = token;
     }
-    const { data } = await this.#raw(pc, method, path, body, { headers });
+    const { data } = await this.#raw(pc, method, path, body, { headers, timeoutMs });
     return data ?? {};
   }
 
@@ -134,7 +137,16 @@ export class SunshineAdapter {
       id = target.pairing.id;
     }
     const body = { pin, name, ...(id ? { pairing_id: id } : {}) };
-    const data = await this.#call(pc, 'POST', '/api/pin', body);
+    let data;
+    try {
+      // Sunshine answers once Moonlight finishes the handshake (see agent.ps1).
+      data = await this.#call(pc, 'POST', '/api/pin', body, { timeoutMs: PIN_TIMEOUT_MS });
+    } catch (err) {
+      if (err?.cause?.name === 'TimeoutError') {
+        throw new UpstreamError('sunshine', 'pairing did not finish in time', { body: { ok: false, error: 'PAIRING_TIMEOUT' }, cause: err });
+      }
+      throw err;
+    }
     if (data.status === false || data.status === 'false') {
       throw new UpstreamError('sunshine', 'PIN was rejected or timed out', { body: { ok: false, error: 'PIN_REJECTED', sunshine: data } });
     }
