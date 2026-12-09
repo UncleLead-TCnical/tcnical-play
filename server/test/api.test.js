@@ -190,11 +190,16 @@ test('session lifecycle: connect now -> config/QR -> pair -> disconnect revokes 
   const early = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '0000' });
   assert.equal(early.statusCode, 409);
   assert.equal(early.json().error, 'NO_PENDING_PAIRING');
+  // Moonlight gave up mid-handshake: clear 409, and no direct fallback (it cannot succeed)
+  const stalled = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '0002' });
+  assert.equal(stalled.statusCode, 409);
+  assert.equal(stalled.json().error, 'PAIRING_TIMEOUT');
+  assert.match(stalled.json().message, /select this PC again/);
   assert.equal(t.sunshine.calls.filter((c) => c.method === 'submitPin').length, 0);
   const paired = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '1234' });
   // the agent is told which peer's pairing request belongs to this session
   const pairCalls = t.agent.calls.filter((c) => c.method === 'pairSunshine');
-  assert.deepEqual(pairCalls.map((c) => c.args.peerAddress), ['10.10.50.100', '10.10.50.100', '10.10.50.100']);
+  assert.deepEqual(pairCalls.map((c) => c.args.peerAddress), ['10.10.50.100', '10.10.50.100', '10.10.50.100', '10.10.50.100']);
   assert.ok(pairCalls.every((c) => c.args.clientName === `tcnical-s${sid}`));
   assert.equal(paired.json().session.sunshinePaired, true);
   assert.equal(t.agent.paired.get('10.10.50.10').size, 1);

@@ -89,6 +89,8 @@ export class FakeAgent {
     this.check('pairSunshine', a);
     this.#up(pc);
     // PIN 0000: no Moonlight request from this session's peer is waiting (Sunshine 2026.x)
+    // PIN 0002: Sunshine took the PIN but Moonlight never finished the handshake
+    if (a.pin === '0002') throw new UpstreamError('agent', 'pairing timed out', { status: 409, body: { ok: false, error: 'PAIRING_TIMEOUT' } });
     if (a.pin === '0000') throw new UpstreamError('agent', 'nothing pending', { status: 409, body: { ok: false, error: 'NO_PENDING_PAIRING' } });
     if (a.pin !== '1234') throw new UpstreamError('agent', 'wrong PIN', { body: { ok: false, error: 'PIN_REJECTED' } });
     const uuid = `client-${++this.seq}`;
