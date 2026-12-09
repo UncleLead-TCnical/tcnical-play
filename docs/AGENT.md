@@ -99,8 +99,17 @@ TLS 1.2 + 1.3 (`[Net.ServicePointManager]::SecurityProtocol`). The
 self-signed certificate is accepted only on loopback, or pinned with
 `sunshine.certSha256`.
 
-- `/sunshine/pair`: `POST /api/pin {pin, name}`, then finds the new client's
-  uuid in `/api/clients/list`. Refusal: HTTP 400 `PIN_REJECTED`.
+- `/sunshine/pair`: on Sunshine 2026.x, waits up to 10 s for Moonlight's
+  request to appear in `GET /api/pin`, picks the one from the session's
+  `peerAddress` (or `pairingId`), and posts `POST /api/pin {pairing_id, pin,
+  name}`. Older Sunshine (no `GET /api/pin`): `POST /api/pin {pin, name}`.
+  Then finds the new client's uuid in `/api/clients/list`. Refusal: HTTP 400
+  `PIN_REJECTED`; nothing from this session waiting: 409
+  `NO_PENDING_PAIRING`. Without the `pairing_id`, Sunshine 2026.x refuses the
+  PIN and Moonlight's request stays pending, so a retry from the same device
+  fails with "A pairing session with this uniqueid already exists".
+- Every state-changing Sunshine call sends `X-CSRF-Token` from
+  `GET /api/csrf-token` (Sunshine 2026.x; skipped when the endpoint is 404).
 - `/sunshine/unpair`: `session-client` removes the session's client (by uuid,
   else by name) and, with `removeStaleClients`, any other leftover
   `tcnical-*` client. `all` calls `/api/clients/unpair-all`. Your own

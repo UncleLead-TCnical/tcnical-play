@@ -378,17 +378,21 @@ export class SessionService {
     const pc = this.pcs.getOrThrow(s.pc_id);
     let clientUuid = null;
     try {
-      const res = await this.agent.pairSunshine(pc, { sessionId: s.id, pin: String(pin), clientName: s.sunshine_client_name });
+      const res = await this.agent.pairSunshine(pc, { sessionId: s.id, pin: String(pin), clientName: s.sunshine_client_name, peerAddress: s.wg_peer_ip });
       clientUuid = res.clientUuid ?? null;
     } catch (err) {
-      // The agent answered and Sunshine refused: wrong/expired PIN. No fallback.
+      // The agent answered and Sunshine refused (wrong/expired PIN) or no device
+      // of this session is waiting to pair: tell the user, no fallback.
       // Other agent errors (Sunshine unreachable, bad credentials) fall through.
-      if (err?.body && typeof err.body === 'object' && err.body.error === 'PIN_REJECTED') {
-        throw badRequest('PIN_REJECTED', 'Sunshine did not accept that PIN. Start pairing again in Moonlight and enter the new PIN.');
-      }
+      throwPairingUserError(err);
       if (this.config.SUNSHINE_REVOKE_VIA === 'agent') throw err;
       this.logger?.warn?.({ err: err.message, sessionId: s.id }, 'agent pairing failed, trying Sunshine directly');
-      await this.sunshine.submitPin(pc, { pin: String(pin), name: s.sunshine_client_name });
+      try {
+        await this.sunshine.submitPin(pc, { pin: String(pin), name: s.sunshine_client_name, peerAddress: s.wg_peer_ip });
+      } catch (direct) {
+        throwPairingUserError(direct);
+        throw direct;
+      }
     }
     if (!clientUuid) {
       const match = (await this.sunshine.listClients(pc).catch(() => [])).find((c) => c.name === s.sunshine_client_name);
@@ -753,4 +757,19 @@ export class SessionService {
     }
     return removed;
   }
+}
+
+/** Pairing failures the user can fix in Moonlight; anything else is rethrown by the caller. */
+const PAIRING_USER_ERRORS = {
+  PIN_REJECTED: [400, 'Sunshine did not accept that PIN. Start pairing again in Moonlight and enter the new PIN.'],
+  NO_PENDING_PAIRING: [409, 'No device is waiting to pair. Connect the VPN, select this PC in Moonlight so it shows a PIN, then enter that PIN.'],
+  PAIRING_NOT_FOUND: [409, 'That pairing request is no longer waiting. Start pairing again in Moonlight and enter the new PIN.'],
+  MULTIPLE_PENDING_PAIRINGS: [409, 'More than one device is waiting to pair with this PC. Cancel the others in Moonlight and try again.'],
+};
+
+function throwPairingUserError(err) {
+  const code = err?.body && typeof err.body === 'object' ? err.body.error : null;
+  const known = code ? PAIRING_USER_ERRORS[code] : null;
+  if (!known) return;
+  throw known[0] === 400 ? badRequest(code, known[1]) : conflict(code, known[1]);
 }

@@ -5,10 +5,17 @@
  * (SUNSHINE_REVOKE_VIA=agent-then-direct) or as the only path (=direct).
  * Sunshine uses a self-signed certificate: verification is off by default but
  * a per-PC SHA-256 pin (pcs.sunshine_cert_sha256) is enforced when set.
- * Requests carry no Origin/Referer, so Sunshine's CSRF check does not apply.
+ *
+ * Sunshine 2026.x additionally requires an X-CSRF-Token header (from
+ * GET /api/csrf-token) on every state-changing call, and lists pending
+ * Moonlight pairing requests at GET /api/pin; a PIN must then be submitted
+ * with that request's pairing_id. Older builds answer 404 on both GETs and
+ * take the PIN without pairing_id.
  *
  * Endpoints (docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2api.html):
  *   GET  /api/clients/list
+ *   GET  /api/csrf-token           { csrf_token }                (2026.x)
+ *   GET  /api/pin                  { pairings: [{ id, name, address }] } (2026.x)
  *   POST /api/clients/unpair       { uuid }
  *   POST /api/clients/unpair-all
  *   POST /api/apps/close
@@ -44,17 +51,49 @@ export class SunshineAdapter {
     return this.dispatchers.get(key);
   }
 
-  async #call(pc, method, path, body) {
+  async #raw(pc, method, path, body, { allowStatus = [], headers = {} } = {}) {
     const { username, password } = this.credentialsFor(pc);
-    const { data } = await this.request('sunshine', {
+    return this.request('sunshine', {
       url: `https://${pc.ip_address}:${pc.sunshine_port ?? this.config.SUNSHINE_DEFAULT_PORT}${path}`,
       method,
-      headers: { authorization: basicAuth(username, password) },
+      headers: { authorization: basicAuth(username, password), ...headers },
       body,
       timeoutMs: 8000,
       dispatcher: this.#dispatcher(pc),
+      allowStatus,
     });
+  }
+
+  async #call(pc, method, path, body) {
+    const headers = {};
+    if (method !== 'GET') {
+      const token = await this.csrfToken(pc);
+      if (token) headers['x-csrf-token'] = token;
+    }
+    const { data } = await this.#raw(pc, method, path, body, { headers });
     return data ?? {};
+  }
+
+  /** CSRF token for state-changing calls, or null on Sunshine builds without one. */
+  async csrfToken(pc) {
+    const { status, data } = await this.#raw(pc, 'GET', '/api/csrf-token', undefined, { allowStatus: [404, 405] });
+    if (status === 404 || status === 405) return null;
+    const token = data?.csrf_token;
+    if (!token) throw new UpstreamError('sunshine', 'GET /api/csrf-token returned no token', { status });
+    return String(token);
+  }
+
+  /**
+   * Moonlight devices waiting for a PIN, or null when this Sunshine build has
+   * no pending list (then POST /api/pin takes the PIN without pairing_id).
+   * @returns {Promise<Array<{id: string, name: string, address: string}>|null>}
+   */
+  async pendingPairings(pc) {
+    const { status, data } = await this.#raw(pc, 'GET', '/api/pin', undefined, { allowStatus: [404, 405] });
+    if (status === 404 || status === 405) return null;
+    return (data?.pairings ?? [])
+      .filter((p) => p && p.id)
+      .map((p) => ({ id: String(p.id), name: String(p.name ?? ''), address: String(p.address ?? '') }));
   }
 
   /** @returns {Promise<Array<{uuid: string, name: string}>>} */
@@ -81,11 +120,24 @@ export class SunshineAdapter {
     return true;
   }
 
-  /** Submit a Moonlight PIN directly (normally done by the agent). */
-  async submitPin(pc, { pin, name, pairingId }) {
-    const body = { pin, name, ...(pairingId ? { pairing_id: pairingId } : {}) };
+  /**
+   * Submit a Moonlight PIN directly (normally done by the agent). On Sunshine
+   * 2026.x the PIN goes to the pending request from peerAddress (the session's
+   * WireGuard address), or to pairingId when given.
+   */
+  async submitPin(pc, { pin, name, pairingId, peerAddress }) {
+    let id = pairingId ?? null;
+    const pending = await this.pendingPairings(pc);
+    if (pending) {
+      const target = pickPendingPairing(pending, { pairingId, peerAddress });
+      if (target.error) throw new UpstreamError('sunshine', target.message, { body: { ok: false, error: target.error, message: target.message } });
+      id = target.pairing.id;
+    }
+    const body = { pin, name, ...(id ? { pairing_id: id } : {}) };
     const data = await this.#call(pc, 'POST', '/api/pin', body);
-    if (data.status === false || data.status === 'false') throw new UpstreamError('sunshine', 'PIN was rejected or timed out', { body: data });
+    if (data.status === false || data.status === 'false') {
+      throw new UpstreamError('sunshine', 'PIN was rejected or timed out', { body: { ok: false, error: 'PIN_REJECTED', sunshine: data } });
+    }
     return true;
   }
 
@@ -111,4 +163,28 @@ export class SunshineAdapter {
     for (const uuid of uuids) await this.unpair(pc, uuid);
     return { removed: uuids.length };
   }
+}
+
+/**
+ * Choose the pending Moonlight pairing request a PIN belongs to. Same rules
+ * as the agent (agent.ps1 Select-TcnPendingPairing).
+ * @param {Array<{id: string, address: string}>} pending
+ * @param {{pairingId?: string, peerAddress?: string}} want
+ * @returns {{pairing: {id: string}} | {error: string, message: string}}
+ */
+export function pickPendingPairing(pending, { pairingId, peerAddress } = {}) {
+  if (!pending.length) {
+    return { error: 'NO_PENDING_PAIRING', message: 'No device is waiting to pair. In Moonlight, select this PC so it shows a PIN, then enter that PIN.' };
+  }
+  if (pairingId) {
+    const hit = pending.find((p) => p.id === pairingId);
+    return hit ? { pairing: hit } : { error: 'PAIRING_NOT_FOUND', message: 'That pairing request is no longer waiting in Sunshine. Start pairing again in Moonlight.' };
+  }
+  if (peerAddress) {
+    const mine = pending.filter((p) => p.address === peerAddress);
+    if (mine.length) return { pairing: mine[mine.length - 1] };
+    return { error: 'NO_PENDING_PAIRING', message: 'Your device is not waiting to pair. Connect the VPN, select this PC in Moonlight so it shows a PIN, then enter that PIN.' };
+  }
+  if (pending.length === 1) return { pairing: pending[0] };
+  return { error: 'MULTIPLE_PENDING_PAIRINGS', message: `${pending.length} devices are waiting to pair; cannot tell which one is yours.` };
 }

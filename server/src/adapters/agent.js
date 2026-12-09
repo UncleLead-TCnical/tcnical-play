@@ -13,7 +13,7 @@
  *                                     activeUser, idleSeconds, pendingShutdown }
  *   POST /session/prepare        { sessionId, username, displayName }        -> { ok, username, created }
  *   POST /session/teardown       { sessionId, username }                     -> { ok, loggedOff }
- *   POST /sunshine/pair          { sessionId, pin, clientName }              -> { ok, clientUuid }
+ *   POST /sunshine/pair          { sessionId, pin, clientName, peerAddress } -> { ok, clientUuid }
  *   POST /sunshine/unpair        { sessionId, mode, clientUuid, clientName } -> { ok, removed }
  *   POST /sunshine/close-app     { sessionId }                               -> { ok }
  *   POST /power/shutdown         { delaySeconds, message }                   -> { ok, scheduledAt }
@@ -78,8 +78,8 @@ export class AgentAdapter {
     return this.call(pc, 'POST', '/session/teardown', { sessionId, username }, { timeoutMs: 30_000 });
   }
 
-  pairSunshine(pc, { sessionId, pin, clientName }) {
-    return this.call(pc, 'POST', '/sunshine/pair', { sessionId, pin, clientName }, { timeoutMs: 45_000 });
+  pairSunshine(pc, { sessionId, pin, clientName, peerAddress }) {
+    return this.call(pc, 'POST', '/sunshine/pair', { sessionId, pin, clientName, peerAddress: peerAddress ?? null }, { timeoutMs: 45_000 });
   }
 
   unpairSunshine(pc, { sessionId, mode, clientUuid, clientName }) {

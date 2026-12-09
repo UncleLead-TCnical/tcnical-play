@@ -186,7 +186,16 @@ test('session lifecycle: connect now -> config/QR -> pair -> disconnect revokes 
   const wrong = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '9999' });
   assert.equal(wrong.statusCode, 400);
   assert.equal(wrong.json().error, 'PIN_REJECTED');
+  // nothing from this session's device is waiting in Sunshine: clear 409, no direct fallback
+  const early = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '0000' });
+  assert.equal(early.statusCode, 409);
+  assert.equal(early.json().error, 'NO_PENDING_PAIRING');
+  assert.equal(t.sunshine.calls.filter((c) => c.method === 'submitPin').length, 0);
   const paired = await kid.req('POST', `/api/sessions/${sid}/pair`, { pin: '1234' });
+  // the agent is told which peer's pairing request belongs to this session
+  const pairCalls = t.agent.calls.filter((c) => c.method === 'pairSunshine');
+  assert.deepEqual(pairCalls.map((c) => c.args.peerAddress), ['10.10.50.100', '10.10.50.100', '10.10.50.100']);
+  assert.ok(pairCalls.every((c) => c.args.clientName === `tcnical-s${sid}`));
   assert.equal(paired.json().session.sunshinePaired, true);
   assert.equal(t.agent.paired.get('10.10.50.10').size, 1);
 
