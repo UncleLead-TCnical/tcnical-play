@@ -59,8 +59,8 @@ Session errors: `409 NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / P
 | GET | `/users?status=` | users |
 | PATCH | `/users/:id` | `{ status?: pending\|approved\|disabled, role?: admin\|member }` (disabling signs the user out) |
 | POST | `/users/:id/sign-out` | end all of a user's logins |
-| GET/POST | `/allowlist` | list / add `{ email, role, note }` |
-| DELETE | `/allowlist/:email` | remove |
+| GET/POST | `/allowlist` | list / add `{ email, role, note }`; list rows carry `source`: `admin` (table) or `env` (`ALLOWLIST_EMAILS`, read-only) |
+| DELETE | `/allowlist/:email` | remove; `409 ENV_ALLOWLIST` for an address that only comes from `ALLOWLIST_EMAILS` |
 | GET | `/pcs` | fleet with network, agent and Sunshine details |
 | POST | `/pcs` | Add PC: `{ slug, name, ipAddress (10.10.50.10-.99), macAddress, cpu?, gpu?, ramGb?, notes?, agentPort?, agentToken?, sunshinePort?, sunshineUsername?, sunshinePassword?, sunshineCertSha256?, firewallAlias? }` |
 | PATCH | `/pcs/:id` | edit / enable / disable (secrets write-only) |

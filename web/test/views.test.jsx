@@ -205,6 +205,23 @@ describe('admin console', () => {
     await waitFor(() => expect(api.calls.find((c) => c.method === 'PATCH')).toMatchObject({ url: '/api/admin/users/5', body: { status: 'approved' } }));
   });
 
+  test('allowlist shows ALLOWLIST_EMAILS entries as server config without a remove button', async () => {
+    const api = fakeApi({
+      'GET /api/admin/users': () => ({ users: [] }),
+      'GET /api/admin/allowlist': () => ({
+        allowlist: [
+          { email: 'aunt@example.com', role: 'member', note: null, source: 'admin', userId: null, userStatus: null },
+          { email: 'kid@example.com', role: 'member', note: null, source: 'env', userId: 2, userStatus: 'approved' },
+        ],
+      }),
+    });
+    renderWithApp(<Users />, { api, user: admin });
+    expect(await screen.findByText('kid@example.com')).toBeTruthy();
+    expect(screen.getByText('Server config', { selector: '.pill' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove aunt@example.com' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remove kid@example.com' })).toBeNull();
+  });
+
   test('PC form sends only changed fields and never empty secrets', () => {
     const pc = { id: 1, slug: 'pc10', name: 'PC', ipAddress: '10.10.50.10', macAddress: 'AA:BB:CC:DD:EE:FF', specs: { cpu: 'x', gpu: 'y', ramGb: 32 }, notes: null, sortOrder: 100, enabled: true, agentPort: 47800, sunshinePort: 47990, sunshineUsername: null, sunshineCertSha256: null, firewallAlias: 'tcn_pc_pc10' };
     const form = { slug: 'pc10', name: 'Gaming PC', ipAddress: '10.10.50.10', macAddress: 'AA:BB:CC:DD:EE:FF', cpu: 'x', gpu: 'y', ramGb: 32, notes: '', sortOrder: 100, enabled: true, agentPort: 47800, agentToken: '', clearAgentToken: false, sunshinePort: 47990, sunshineUsername: '', sunshinePassword: '', clearSunshinePassword: false, sunshineCertSha256: '', firewallAlias: 'tcn_pc_pc10' };

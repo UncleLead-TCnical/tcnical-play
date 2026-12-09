@@ -25,6 +25,7 @@ import {
 } from './net.js';
 
 const PLACEHOLDER_RE = /^YOUR_[A-Z0-9_]+$/;
+const EMAIL_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
 
 const bool = (fallback) =>
   z
@@ -363,6 +364,13 @@ export function loadConfig({ env, envFile, allowPlaceholders } = {}) {
   const callback = new URL(c.GOOGLE_CALLBACK_URL);
   if (callback.origin !== new URL(c.APP_URL).origin) {
     problems.push(`GOOGLE_CALLBACK_URL origin ${callback.origin} must match APP_URL ${c.APP_URL}`);
+  }
+  // Sign-up gate: every entry must be a full address. Matching is exact, so a
+  // wildcard or bare domain would never match anyone; reject it rather than let
+  // an operator believe it restricts (or opens) sign-ups.
+  for (const key of ['BOOTSTRAP_ADMIN_EMAILS', 'ALLOWLIST_EMAILS']) {
+    const bad = c[key].filter((e) => !isPlaceholder(e) && !EMAIL_RE.test(e));
+    if (bad.length) problems.push(`${key} has ${bad.length} invalid entr${bad.length === 1 ? 'y' : 'ies'}: use full e-mail addresses (wildcards and bare domains are not supported)`);
   }
   const placeholdersAllowed = allowPlaceholders ?? c.NODE_ENV !== 'production';
   if (!placeholdersAllowed) {

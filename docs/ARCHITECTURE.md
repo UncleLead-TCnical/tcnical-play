@@ -160,7 +160,7 @@ tcnical-play/
 
 1. `GET /auth/google` creates `oauth_states` (state, nonce, PKCE) and redirects to Google.
 2. `GET /auth/google/callback` exchanges the code, verifies the ID token (issuer, audience, nonce, `email_verified`, optional `hd`).
-3. User row is created or updated. E-mail in `BOOTSTRAP_ADMIN_EMAILS` → approved admin; in allowlist → approved with the listed role (`AUTO_APPROVE_ALLOWLIST`); otherwise `pending` (or rejected if `ALLOW_PENDING_SIGNUPS=false`).
+3. User row is created or updated. E-mail in `BOOTSTRAP_ADMIN_EMAILS` → approved admin; in allowlist → approved with the listed role (`AUTO_APPROVE_ALLOWLIST`); otherwise `pending` (or rejected if `ALLOW_PENDING_SIGNUPS=false`). The `user.created` / `user.auto_approved` audit entry records `approvedVia` (`bootstrap_admin`, `env_allowlist`, `admin_allowlist`). An empty or unset allowlist approves nobody.
 4. A random session id goes into an `HttpOnly; Secure; SameSite=Lax` cookie; its SHA-256 hash and a CSRF token are stored in `http_sessions`.
 5. Pending users see a "waiting for approval" screen; admins get a notification.
 

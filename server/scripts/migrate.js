@@ -52,6 +52,14 @@ function main() {
     console.log(`Backend server IP .. ${safe.BACKEND_SERVER_IP}`);
     console.log(`Plugins ............ ${safe.PLUGINS_ENABLED.length ? safe.PLUGINS_ENABLED.join(', ') : '(all registered)'}`);
     console.log(`Database ........... ${safe.DATABASE_PATH}`);
+    console.log(`Admins (bootstrap) . ${safe.derived.adminEmails.length} address(es) in BOOTSTRAP_ADMIN_EMAILS`);
+    console.log(
+      `Env allowlist ...... ${safe.derived.allowlistEmails.length} address(es) in ALLOWLIST_EMAILS, ` +
+        (safe.AUTO_APPROVE_ALLOWLIST ? 'approved automatically on first sign-in' : 'still need admin approval (AUTO_APPROVE_ALLOWLIST=false)'),
+    );
+    console.log(
+      `Everyone else ...... ${safe.ALLOW_PENDING_SIGNUPS ? 'wait as pending for admin approval' : 'refused (ALLOW_PENDING_SIGNUPS=false)'}`,
+    );
     return;
   }
 

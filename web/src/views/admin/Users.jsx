@@ -221,7 +221,10 @@ function Allowlist() {
       <div className="card-head">
         <div>
           <h2>Allowlist</h2>
-          <p>Google accounts on this list are approved automatically when they first sign in. Everyone else waits for approval.</p>
+          <p>
+            Google accounts on this list are approved automatically when they first sign in. Everyone else waits for approval.
+            Entries marked <strong>Server config</strong> come from ALLOWLIST_EMAILS in the server's env file and can only be removed there.
+          </p>
         </div>
       </div>
       <form className="row" onSubmit={add} style={{ alignItems: 'flex-end' }}>
@@ -250,6 +253,7 @@ function Allowlist() {
                 <th>Email</th>
                 <th>Role</th>
                 <th>Note</th>
+                <th>Source</th>
                 <th>Account</th>
                 <th />
               </tr>
@@ -260,9 +264,12 @@ function Allowlist() {
                   <td className="strong">{e.email}</td>
                   <td>{e.role}</td>
                   <td className="small muted">{e.note ?? ''}</td>
+                  <td className="small">{e.source === 'env' ? <span className="pill blue">Server config</span> : 'Admin'}</td>
                   <td className="small">{e.userId ? (USER_STATUS[e.userStatus]?.label ?? e.userStatus) : <span className="faint">not signed in yet</span>}</td>
                   <td className="actions">
-                    <Button size="sm" variant="ghost" icon="trash" loading={removing === e.email} onClick={() => remove(e)} aria-label={`Remove ${e.email}`} />
+                    {e.source === 'env' ? null : (
+                      <Button size="sm" variant="ghost" icon="trash" loading={removing === e.email} onClick={() => remove(e)} aria-label={`Remove ${e.email}`} />
+                    )}
                   </td>
                 </tr>
               ))}
@@ -271,7 +278,7 @@ function Allowlist() {
         </div>
       ) : q.data ? (
         <Empty icon="shield" title="The allowlist is empty">
-          Emails in ALLOWLIST_EMAILS in .env also count.
+          Nobody is approved automatically; every new sign-up waits for an admin.
         </Empty>
       ) : null}
     </section>
