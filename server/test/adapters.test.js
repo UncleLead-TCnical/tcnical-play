@@ -98,12 +98,22 @@ test('Agent: requests are HMAC-signed over method, path and body', async () => {
 const wgArgs = (cfg) => ({ privateKey: 'PRIV', presharedKey: 'PSK', address: '10.10.50.101', pcIp: '10.10.50.11', config: cfg, meta: { sessionId: 9, pcName: 'PC 2', endsAt: 0 } });
 const wgConfig = (env) => loadConfig({ env: validEnv({ OPNSENSE_URL: 'https://10.10.10.1', OPNSENSE_WG_SERVER_UUID: 'srv-uuid', AGENT_SHARED_SECRET: 'shh', ...env }) });
 
-test('WireGuard client config defaults to a full tunnel with MTU and keepalive', () => {
+test('WireGuard client config defaults to a full tunnel with gateway DNS, MTU and keepalive', () => {
   const text = buildClientConfig(wgArgs(config));
-  assert.match(text, /\[Interface\]\nPrivateKey = PRIV\nAddress = 10\.10\.50\.101\/32\nMTU = 1420\n/);
+  assert.match(text, /\[Interface\]\nPrivateKey = PRIV\nAddress = 10\.10\.50\.101\/32\nDNS = 10\.10\.50\.1\nMTU = 1420\n/);
   assert.match(text, /PresharedKey = PSK\nAllowedIPs = 0\.0\.0\.0\/0, ::\/0\n/);
   assert.match(text, /PersistentKeepalive = 25\n$/);
-  assert.doesNotMatch(text, /DNS =/);
+});
+
+test('WireGuard client DNS: gateway only by default in full mode; explicit, none and validation', () => {
+  assert.deepEqual(config.derived.wgClientDns, ['10.10.50.1']);
+  assert.deepEqual(wgConfig({ WG_TUNNEL_MODE: 'split' }).derived.wgClientDns, []);
+  assert.deepEqual(wgConfig({ WG_CLIENT_ALLOWED_IPS: '10.10.50.0/24' }).derived.wgClientDns, []);
+  assert.deepEqual(wgConfig({ WG_CLIENT_DNS: ' 10.10.50.254 , 10.10.50.1 ' }).derived.wgClientDns, ['10.10.50.254', '10.10.50.1']);
+  assert.doesNotMatch(buildClientConfig(wgArgs(wgConfig({ WG_CLIENT_DNS: 'none' }))), /DNS =/);
+  assert.doesNotMatch(buildClientConfig(wgArgs(wgConfig({ WG_TUNNEL_MODE: 'split' }))), /DNS =/);
+  assert.match(buildClientConfig(wgArgs(wgConfig({ WG_CLIENT_DNS: '10.10.50.254,10.10.50.1' }))), /DNS = 10\.10\.50\.254, 10\.10\.50\.1\n/);
+  assert.throws(() => wgConfig({ WG_CLIENT_DNS: 'dns.example.com' }), /WG_CLIENT_DNS/);
 });
 
 test('WireGuard split tunnel, explicit AllowedIPs, DNS and keepalive 0', () => {

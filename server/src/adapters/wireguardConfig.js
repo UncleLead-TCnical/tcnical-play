@@ -10,6 +10,10 @@
  *                                             OPNsense must allow wg_play -> internet)
  *   split -> <WG_GATEWAY>/32, <booked PC>/32 (only the PC and gateway)
  * WG_CLIENT_ALLOWED_IPS, when set, overrides both.
+ *
+ * DNS (config.derived.wgClientDns): WG_GATEWAY in full mode unless
+ * WG_CLIENT_DNS says otherwise, so split-horizon names (play.tcnical.com)
+ * resolve to their LAN address instead of the WAN address.
  */
 import QRCode from 'qrcode';
 
@@ -56,7 +60,7 @@ export function buildClientConfig({ privateKey, address, pcIp, presharedKey, con
     '[Interface]',
     `PrivateKey = ${privateKey}`,
     `Address = ${address}/32`,
-    config.WG_CLIENT_DNS ? `DNS = ${config.WG_CLIENT_DNS}` : null,
+    config.derived.wgClientDns?.length ? `DNS = ${config.derived.wgClientDns.join(', ')}` : null,
     `MTU = ${config.WG_CLIENT_MTU}`,
     '',
     '[Peer]',

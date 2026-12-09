@@ -46,6 +46,8 @@ function main() {
     console.log(`WireGuard peers .... ${safe.WG_PEER_POOL_START} - ${safe.WG_PEER_POOL_END} (${safe.derived.peerPoolSize} x /32)`);
     console.log(`WG tunnel address .. ${safe.WG_TUNNEL_ADDRESS}/32 on OPNsense`);
     console.log(`WG endpoint ........ ${safe.derived.wgEndpoint}`);
+    console.log(`WG client tunnel ... ${safe.WG_CLIENT_ALLOWED_IPS.length ? `custom AllowedIPs (${safe.WG_CLIENT_ALLOWED_IPS.join(', ')})` : safe.WG_TUNNEL_MODE}`);
+    console.log(`WG client DNS ...... ${safe.derived.wgClientDns.length ? safe.derived.wgClientDns.join(', ') : '(none: clients keep their own resolver)'}`);
     console.log(`Proxy ARP blocks ... ${safe.derived.peerPoolCidrs.join(' ')}`);
     console.log(`Backend server IP .. ${safe.BACKEND_SERVER_IP}`);
     console.log(`Plugins ............ ${safe.PLUGINS_ENABLED.length ? safe.PLUGINS_ENABLED.join(', ') : '(all registered)'}`);
