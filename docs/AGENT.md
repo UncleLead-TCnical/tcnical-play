@@ -141,6 +141,45 @@ It also adds nine persistent routes (`.100/30` ... `.250/32`) via
 `-ExtraOutboundHosts` lets the PC reach an internal DNS server that is not
 the gateway. `-Remove` undoes everything.
 
+## Optional: admin WinRM (`enable-admin-winrm.ps1`)
+
+The portal never needs WinRM. For automation from one management host
+(for example pywinrm on an ops VM), `enable-admin-winrm.ps1` opens TCP 5985
+to the hosts you name and to nobody else:
+
+- WinRM service plus HTTP listener; `Auth/Basic` and `AllowUnencrypted` stay
+  **off**, so clients must use NTLM or Kerberos with message encryption
+  (pywinrm: `transport="ntlm"`; its default `plaintext` is refused).
+- Windows' built-in *Windows Remote Management (HTTP-In)* rules are turned
+  off; one rule, *tcnical Play - WinRM from management hosts* (group
+  *tcnical Play admin*), allows 5985 from `-ManagementHost` only.
+- Those hosts are cut out of *tcnical Play - Block inbound from other
+  internal hosts*. Block rules beat allow rules, so without this the allow
+  rule never matches. Every other address stays blocked.
+- The portal address (`allowedRemoteAddresses`) is refused.
+
+The previous state is saved to
+`C:\ProgramData\TcnicalAgent\admin-winrm.state.json`, and `-Remove` restores
+it. Re-running `setup-firewall.ps1` or `install-agent.ps1` rebuilds the block
+rule without the exception, so run this script again afterwards. The
+network firewall must also pass the host to TCP 5985 (OPNsense: one pass
+rule, source host /32 to the PC /32, port 5985).
+
+Pull and run it on the PC, in an elevated Windows PowerShell. Replace
+`COMMIT` with the commit to trust (the repository is public). Compare the
+printed hash with the one for that commit before running:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+$f = Join-Path $env:TEMP 'enable-admin-winrm.ps1'
+Invoke-WebRequest -UseBasicParsing -OutFile $f `
+    -Uri 'https://raw.githubusercontent.com/UncleLead-TCnical/tcnical-play/COMMIT/agent/enable-admin-winrm.ps1'
+(Get-FileHash $f -Algorithm SHA256).Hash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -ManagementHost 10.0.40.30
+```
+
+Undo: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -Remove`.
+
 ## Install, verify, uninstall
 
 Run on the PC in an elevated 64-bit Windows PowerShell, from the folder with
