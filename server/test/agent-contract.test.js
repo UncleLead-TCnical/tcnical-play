@@ -25,6 +25,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const agentPs = read('agent/agent.ps1');
 const firewallPs = read('agent/setup-firewall.ps1');
 const installPs = read('agent/install-agent.ps1');
+const adminWinrmPs = read('agent/enable-admin-winrm.ps1');
 const adapter = read('server/src/adapters/agent.js');
 const apiMd = read('docs/API.md');
 const networkMd = read('docs/NETWORK.md');
@@ -126,7 +127,7 @@ test('HMAC vectors in agent.ps1 match signAgentRequest()', () => {
 });
 
 test('PowerShell scripts are ASCII and Windows PowerShell 5.1 compatible', () => {
-  const files = { 'agent.ps1': agentPs, 'setup-firewall.ps1': firewallPs, 'install-agent.ps1': installPs };
+  const files = { 'agent.ps1': agentPs, 'setup-firewall.ps1': firewallPs, 'install-agent.ps1': installPs, 'enable-admin-winrm.ps1': adminWinrmPs };
   for (const [name, src] of Object.entries(files)) {
     assert.ok(!/[^\x00-\x7f]/.test(src), `${name} must be pure ASCII (PS 5.1 reads BOM-less files as ANSI)`);
     assert.match(src, /^#Requires -Version 5\.1/, `${name} declares #Requires -Version 5.1`);

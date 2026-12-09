@@ -46,7 +46,7 @@ copy package.json package-lock.json .env.example README.md
 copy docs
 copy server/package.json server/src server/scripts
 copy web/package.json web/dist
-copy agent/agent.ps1 agent/setup-firewall.ps1 agent/install-agent.ps1 agent/agent.config.example.json agent/users.example.json
+copy agent/agent.ps1 agent/setup-firewall.ps1 agent/install-agent.ps1 agent/enable-admin-winrm.ps1 agent/agent.config.example.json agent/users.example.json
 copy deploy
 [ -f CLAUDE.md ] && cp CLAUDE.md "$PKG/" || true
 chmod 0755 "$PKG/deploy/"*.sh
