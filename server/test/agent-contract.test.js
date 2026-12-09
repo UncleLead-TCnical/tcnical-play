@@ -150,6 +150,23 @@ test('PowerShell scripts are ASCII and Windows PowerShell 5.1 compatible', () =>
   assert.ok(agentPs.includes('Stop-Computer -Force'), 'graceful shutdown');
 });
 
+test('setup-firewall.ps1 keeps the admin WinRM exception from enable-admin-winrm.ps1', () => {
+  const allowName = adminWinrmPs.match(/\$AllowName = '([^']+)'/)[1];
+  const allowGroup = adminWinrmPs.match(/\$AllowGroup = '([^']+)'/)[1];
+  const blockName = adminWinrmPs.match(/\$BlockName = '([^']+)'/)[1];
+  const fwGroup = firewallPs.match(/\$Group = '([^']+)'/)[1];
+  const fwPrefix = firewallPs.match(/\$Prefix = '([^']+)'/)[1];
+  // the allow rule is in another group, so Remove-TcnFirewallGroup never deletes it
+  assert.notEqual(allowGroup, fwGroup);
+  // setup-firewall reads the same rule name and builds the same block rule name
+  assert.ok(firewallPs.includes(`$adminWinrmRule = '${allowName}'`));
+  assert.ok(blockName.startsWith(fwPrefix));
+  assert.ok(firewallPs.includes(`DisplayName = '${blockName.slice(fwPrefix.length)}'`));
+  // and subtracts those hosts from the lateral inbound block
+  assert.match(firewallPs, /\$lateralIn = @\(Format-TcnIpRanges \(Remove-TcnRanges \$internalRanges \$lateralKeep\)\)/);
+  assert.match(firewallPs, /foreach \(\$h in \$adminHosts\) \{[^}]*\$lateralKeep \+=/);
+});
+
 test('config template carries placeholders only and the default agent port', () => {
   const cfg = JSON.parse(read('agent/agent.config.example.json'));
   assert.equal(cfg.agentSecret, 'YOUR_AGENT_SECRET');
