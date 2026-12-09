@@ -373,11 +373,15 @@ if (-not $SkipRoutes) {
     Write-Host ''
     Write-Host ('Persistent routes for the peer pool via {0}:' -f $GatewayIp)
     foreach ($c in $peerCidrs) {
-        $existing = @(Get-NetRoute -DestinationPrefix $c -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq $GatewayIp })
-        if ($existing.Count -gt 0) { Write-Host ('  = {0} (exists)' -f $c); continue }
+        $saved = @(Get-NetRoute -DestinationPrefix $c -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq $GatewayIp })
+        if ($saved.Count -gt 0) { Write-Host ('  = {0} (exists)' -f $c); continue }
         if ($PSCmdlet.ShouldProcess($c, 'New-NetRoute')) {
-            $null = New-NetRoute -DestinationPrefix $c -InterfaceIndex $ipObj.InterfaceIndex -NextHop $GatewayIp -RouteMetric 1 -PolicyStore PersistentStore
-            $null = New-NetRoute -DestinationPrefix $c -InterfaceIndex $ipObj.InterfaceIndex -NextHop $GatewayIp -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+            # An active-only copy (e.g. from an older version of this script) would make
+            # New-NetRoute fail; drop it. Without -PolicyStore, New-NetRoute writes the
+            # route to both the active and the persistent store; -PolicyStore
+            # PersistentStore alone is rejected ("Invalid parameter") on Windows 11.
+            Remove-NetRoute -DestinationPrefix $c -NextHop $GatewayIp -Confirm:$false -ErrorAction SilentlyContinue
+            $null = New-NetRoute -DestinationPrefix $c -InterfaceIndex $ipObj.InterfaceIndex -NextHop $GatewayIp -RouteMetric 1
             Write-Host ('  + {0}' -f $c)
         }
     }

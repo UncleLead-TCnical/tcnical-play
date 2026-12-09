@@ -197,7 +197,11 @@ foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
     $acl.AddAccessRule($rule)
 }
 Set-Acl -LiteralPath $InstallDir -AclObject $acl
-$null = & icacls.exe $InstallDir /reset /T /C /Q
+# Reset only the contents so they inherit the ACL above. Resetting the folder
+# itself would re-enable inheritance from C:\ProgramData (Users: read + write).
+$null = & icacls.exe (Join-Path $InstallDir '*') /reset /T /C /Q
+$extra = @((Get-Acl -LiteralPath $InstallDir).Access | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+if ((-not (Get-Acl -LiteralPath $InstallDir).AreAccessRulesProtected) -or $extra.Count -gt 0) { throw "Could not restrict $InstallDir to SYSTEM and Administrators." }
 Write-Ok 'files copied; folder limited to SYSTEM and Administrators'
 
 # -----------------------------------------------------------------------------
