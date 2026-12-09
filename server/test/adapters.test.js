@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OpnsenseAdapter } from '../src/adapters/opnsense.js';
-import { SunshineAdapter } from '../src/adapters/sunshine.js';
+import { SunshineAdapter, pickPendingPairing } from '../src/adapters/sunshine.js';
 import { AgentAdapter } from '../src/adapters/agent.js';
 import { buildClientConfig, buildTunnelName, configFileName } from '../src/adapters/wireguardConfig.js';
 import { loadConfig } from '../src/core/config.js';
@@ -17,6 +17,7 @@ function recorder(responses) {
     calls.push({ service, ...req, json: req.body });
     const r = responses.shift();
     if (r instanceof Error) throw r;
+    if (r && r.__status) return { status: r.__status, data: null, text: '' };
     return { status: 200, data: r, text: JSON.stringify(r) };
   };
   return { calls, request };
@@ -64,13 +65,16 @@ test('OPNsense: validation failures surface, missing peers count as success', as
 });
 
 test('Sunshine: revoke closes the app, then unpairs by uuid or by name', async () => {
-  const { calls, request } = recorder([{ status: true }, { status: true }, { status: true }, { named_certs: [{ name: 'tcnical-s5', uuid: 'u5' }] }, { status: true }, { status: true }, { status: true }]);
+  // Sunshine without /api/csrf-token (404): no CSRF header, same calls as before.
+  const none = { __status: 404 };
+  const { calls, request } = recorder([none, { status: true }, none, { status: true }, none, { status: true }, { named_certs: [{ name: 'tcnical-s5', uuid: 'u5' }] }, none, { status: true }, none, { status: true }, none, { status: true }]);
   const s = new SunshineAdapter({ config, request });
   const pc = { slug: 'pc10', ip_address: '10.10.50.10', sunshine_port: 47990 };
   assert.deepEqual(await s.revoke(pc, { mode: 'session-client', clientUuid: 'u1' }), { removed: 1 });
   assert.deepEqual(await s.revoke(pc, { mode: 'session-client', clientName: 'tcnical-s5' }), { removed: 1 });
   assert.deepEqual(await s.revoke(pc, { mode: 'all' }), { removed: -1 });
-  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [
+  const writes = calls.filter((c) => !c.url.endsWith('/api/csrf-token'));
+  assert.deepEqual(writes.map((c) => `${c.method} ${c.url}`), [
     'POST https://10.10.50.10:47990/api/apps/close',
     'POST https://10.10.50.10:47990/api/clients/unpair',
     'POST https://10.10.50.10:47990/api/apps/close',
@@ -79,7 +83,64 @@ test('Sunshine: revoke closes the app, then unpairs by uuid or by name', async (
     'POST https://10.10.50.10:47990/api/apps/close',
     'POST https://10.10.50.10:47990/api/clients/unpair-all',
   ]);
-  assert.deepEqual(calls[1].json, { uuid: 'u1' });
+  assert.deepEqual(writes[1].json, { uuid: 'u1' });
+  assert.ok(writes.every((c) => !('x-csrf-token' in c.headers)));
+});
+
+test('Sunshine 2026: state-changing calls carry the CSRF token', async () => {
+  const { calls, request } = recorder([{ csrf_token: 'tok-1' }, { status: true }, { csrf_token: 'tok-2' }, { status: true }]);
+  const s = new SunshineAdapter({ config, request });
+  const pc = { slug: 'pc10', ip_address: '10.10.50.10', sunshine_port: 47990 };
+  assert.deepEqual(await s.revoke(pc, { mode: 'session-client', clientUuid: 'u1' }), { removed: 1 });
+  assert.deepEqual(calls.map((c) => `${c.method} ${new URL(c.url).pathname} ${c.headers['x-csrf-token'] ?? '-'}`), [
+    'GET /api/csrf-token -',
+    'POST /api/apps/close tok-1',
+    'GET /api/csrf-token -',
+    'POST /api/clients/unpair tok-2',
+  ]);
+  const bad = recorder([{}]);
+  await assert.rejects(new SunshineAdapter({ config, request: bad.request }).unpair(pc, 'u1'), /no token/);
+});
+
+test('Sunshine 2026: PIN goes to the pending request from the session peer', async () => {
+  const pc = { slug: 'pc10', ip_address: '10.10.50.10', sunshine_port: 47990 };
+  const pending = { pairings: [
+    { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'other', address: '10.10.50.101' },
+    { id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', name: 'tab', address: '10.10.50.100' },
+  ] };
+  const { calls, request } = recorder([pending, { csrf_token: 't' }, { status: true }]);
+  const s = new SunshineAdapter({ config, request });
+  assert.equal(await s.submitPin(pc, { pin: '8557', name: 'tcnical-s16', peerAddress: '10.10.50.100' }), true);
+  assert.equal(calls[2].url, 'https://10.10.50.10:47990/api/pin');
+  assert.deepEqual(calls[2].json, { pin: '8557', name: 'tcnical-s16', pairing_id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+  assert.equal(calls[2].headers['x-csrf-token'], 't');
+
+  // nothing from this peer is waiting: no PIN is sent anywhere
+  const none = recorder([{ pairings: [pending.pairings[0]] }]);
+  await assert.rejects(new SunshineAdapter({ config, request: none.request }).submitPin(pc, { pin: '8557', name: 'n', peerAddress: '10.10.50.100' }),
+    (err) => err.body?.error === 'NO_PENDING_PAIRING');
+  assert.equal(none.calls.length, 1);
+
+  // older Sunshine (no GET /api/pin): legacy body without pairing_id
+  const legacy = recorder([{ __status: 404 }, { __status: 404 }, { status: true }]);
+  await new SunshineAdapter({ config, request: legacy.request }).submitPin(pc, { pin: '8557', name: 'n', peerAddress: '10.10.50.100' });
+  assert.deepEqual(legacy.calls[2].json, { pin: '8557', name: 'n' });
+
+  // refused PIN is reported as PIN_REJECTED
+  const refused = recorder([{ pairings: [pending.pairings[1]] }, { csrf_token: 't' }, { status: false }]);
+  await assert.rejects(new SunshineAdapter({ config, request: refused.request }).submitPin(pc, { pin: '0001', name: 'n', peerAddress: '10.10.50.100' }),
+    (err) => err.body?.error === 'PIN_REJECTED');
+});
+
+test('pickPendingPairing: pairingId, then peer address, then the only one', () => {
+  const p = [{ id: 'a', address: '10.10.50.101' }, { id: 'b', address: '10.10.50.100' }, { id: 'c', address: '10.10.50.100' }];
+  assert.equal(pickPendingPairing(p, { pairingId: 'a', peerAddress: '10.10.50.100' }).pairing.id, 'a');
+  assert.equal(pickPendingPairing(p, { pairingId: 'zz' }).error, 'PAIRING_NOT_FOUND');
+  assert.equal(pickPendingPairing(p, { peerAddress: '10.10.50.100' }).pairing.id, 'c');
+  assert.equal(pickPendingPairing(p, { peerAddress: '10.10.50.102' }).error, 'NO_PENDING_PAIRING');
+  assert.equal(pickPendingPairing([p[0]], {}).pairing.id, 'a');
+  assert.equal(pickPendingPairing(p, {}).error, 'MULTIPLE_PENDING_PAIRINGS');
+  assert.equal(pickPendingPairing([], { peerAddress: '10.10.50.100' }).error, 'NO_PENDING_PAIRING');
 });
 
 test('Agent: requests are HMAC-signed over method, path and body', async () => {

@@ -88,6 +88,8 @@ export class FakeAgent {
   async pairSunshine(pc, a) {
     this.check('pairSunshine', a);
     this.#up(pc);
+    // PIN 0000: no Moonlight request from this session's peer is waiting (Sunshine 2026.x)
+    if (a.pin === '0000') throw new UpstreamError('agent', 'nothing pending', { status: 409, body: { ok: false, error: 'NO_PENDING_PAIRING' } });
     if (a.pin !== '1234') throw new UpstreamError('agent', 'wrong PIN', { body: { ok: false, error: 'PIN_REJECTED' } });
     const uuid = `client-${++this.seq}`;
     if (!this.paired.has(pc.ip_address)) this.paired.set(pc.ip_address, new Map());
@@ -116,7 +118,7 @@ export class FakeSunshine {
     if (!this.agent.online.has(pc.ip_address)) throw new UpstreamError('sunshine', 'unreachable');
   }
   async listClients(pc) { this.check('listClients'); this.#up(pc); return [...(this.agent.paired.get(pc.ip_address) ?? new Map())].map(([uuid, name]) => ({ uuid, name })); }
-  async submitPin(pc) { this.check('submitPin'); this.#up(pc); return true; }
+  async submitPin(pc, a) { this.check('submitPin', a); this.#up(pc); return true; }
   async revoke(pc, { mode, clientUuid }) {
     this.check('revoke');
     this.#up(pc);

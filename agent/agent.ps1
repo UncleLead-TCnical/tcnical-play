@@ -67,7 +67,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.0'
+$AgentVersion = '1.1.1'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -1100,11 +1100,30 @@ function Invoke-TcnSessionTeardown {
 # -----------------------------------------------------------------------------
 $script:SunshineVersionCache = @{ Value = $null; At = [datetime]::MinValue }
 
+function Test-TcnIPv4 {
+    param([string]$Value)
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($Value, [ref]$ip)) { return $false }
+    return (($ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) -and ($ip.ToString() -eq $Value))
+}
+
+# Sunshine 2026.x requires an X-CSRF-Token header on every state-changing call.
+# Older builds have no /api/csrf-token (404/405): send no token then.
+function Get-TcnSunshineCsrf {
+    $r = Invoke-TcnSunshine -Method 'GET' -Path '/api/csrf-token'
+    if ($r.Status -eq 404 -or $r.Status -eq 405) { return $null }
+    $token = [string](Get-TcnField $r.Data 'csrf_token')
+    if (-not $token) { throw (New-TcnError 502 'SUNSHINE_ERROR' ('GET /api/csrf-token returned HTTP {0} without a token.' -f $r.Status)) }
+    return $token
+}
+
 function Invoke-TcnSunshine {
     param([string]$Method, [string]$Path, $Body = $null)
     if ((Test-TcnPlaceholder $script:SunshineUser) -or (Test-TcnPlaceholder $script:SunshinePassword)) {
         throw (New-TcnError 503 'SUNSHINE_NOT_CONFIGURED' 'sunshine.username / sunshine.password are not set in agent.config.json.')
     }
+    $csrf = $null
+    if ($Method -ne 'GET') { $csrf = Get-TcnSunshineCsrf }
     Enable-TcnModernTls
     $uri = $script:SunshineUrl.TrimEnd('/') + $Path
     $req = [Net.HttpWebRequest]::Create($uri)
@@ -1116,6 +1135,7 @@ function Invoke-TcnSunshine {
     $req.ServerCertificateValidationCallback = [TcnNative.Tls]::Callback
     $pair = $script:SunshineUser + ':' + $script:SunshinePassword
     $req.Headers['Authorization'] = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+    if ($csrf) { $req.Headers['X-CSRF-Token'] = $csrf }
     if ($Method -ne 'GET') {
         $json = '{}'
         if ($null -ne $Body) { $json = ConvertTo-Json -InputObject $Body -Compress -Depth 4 }
@@ -1150,7 +1170,7 @@ function Invoke-TcnSunshine {
     }
     $data = $null
     if ($text) { try { $data = $text | ConvertFrom-Json } catch { $data = $null } }
-    return @{ Status = $status; Data = $data }
+    return @{ Status = $status; Data = $data; Text = $text }
 }
 
 function Test-TcnSunshineStatusTrue {
@@ -1165,6 +1185,34 @@ function Test-TcnSunshineStatusFalse {
     if ($Result.Status -lt 200 -or $Result.Status -ge 300) { return $true }
     $flag = Get-TcnField $Result.Data 'status'
     return ($null -ne $flag -and [string]$flag -eq 'false')
+}
+
+# Moonlight devices waiting for a PIN (Sunshine 2026.x), or $null when this
+# Sunshine build has no pending list (then the PIN is posted without pairing_id).
+function Get-TcnSunshinePendingPairings {
+    $r = Invoke-TcnSunshine -Method 'GET' -Path '/api/pin'
+    if ($r.Status -eq 404 -or $r.Status -eq 405) { return $null }
+    if ($r.Status -lt 200 -or $r.Status -ge 300) {
+        throw (New-TcnError 502 'SUNSHINE_ERROR' ('GET /api/pin returned HTTP {0}.' -f $r.Status))
+    }
+    $out = @()
+    foreach ($p in @(Get-TcnField $r.Data 'pairings')) {
+        if ($null -eq $p -or -not (Get-TcnField $p 'id')) { continue }
+        $out += New-Object PSObject -Property @{ id = [string](Get-TcnField $p 'id'); name = [string](Get-TcnField $p 'name'); address = [string](Get-TcnField $p 'address') }
+    }
+    return , $out
+}
+
+# Which pending request a PIN belongs to: pairingId if given, else the one from
+# the session's WireGuard address, else the only one. Mirrors
+# pickPendingPairing() in server/src/adapters/sunshine.js.
+function Select-TcnPendingPairing {
+    param([object[]]$Pending, [string]$PairingId, [string]$PeerAddress)
+    if ($Pending.Count -eq 0) { return $null }
+    if ($PairingId) { return ($Pending | Where-Object { $_.id -eq $PairingId } | Select-Object -First 1) }
+    if ($PeerAddress) { return ($Pending | Where-Object { $_.address -eq $PeerAddress } | Select-Object -Last 1) }
+    if ($Pending.Count -eq 1) { return $Pending[0] }
+    throw (New-TcnError 409 'MULTIPLE_PENDING_PAIRINGS' ('{0} devices are waiting to pair; cannot tell which one belongs to this session.' -f $Pending.Count))
 }
 
 function Get-TcnSunshineClients {
@@ -1216,10 +1264,37 @@ function Invoke-TcnSunshinePair {
     if ($pin -notmatch '^\d{4}$') { throw (New-TcnError 400 'INVALID_PIN' 'pin must be the 4 digits Moonlight shows.') }
     $clientName = Assert-TcnClientName (Get-TcnField $Body 'clientName')
     $sessionId = Get-TcnField $Body 'sessionId'
+    $wantedId = [string](Get-TcnField $Body 'pairingId')
+    if ($wantedId -and $wantedId -notmatch '^[A-Za-z0-9-]{1,64}$') { throw (New-TcnError 400 'INVALID_PAIRING_ID' 'pairingId has an unexpected format.') }
+    $peerAddress = [string](Get-TcnField $Body 'peerAddress')
+    if ($peerAddress -and -not (Test-TcnIPv4 $peerAddress)) { throw (New-TcnError 400 'INVALID_PEER_ADDRESS' 'peerAddress must be an IPv4 address.') }
 
-    $r = Invoke-TcnSunshine -Method 'POST' -Path '/api/pin' -Body ([ordered]@{ pin = $pin; name = $clientName })
+    # Sunshine 2026.x: Moonlight's request waits in GET /api/pin with a pairing_id,
+    # and the PIN must name it. Wait briefly in case the PIN arrives just before
+    # Moonlight's request lands.
+    $body = [ordered]@{ pin = $pin; name = $clientName }
+    $pending = Get-TcnSunshinePendingPairings
+    if ($null -ne $pending) {
+        $target = $null
+        for ($i = 0; $i -lt 10; $i++) {
+            $target = Select-TcnPendingPairing -Pending $pending -PairingId $wantedId -PeerAddress $peerAddress
+            if ($target) { break }
+            Start-Sleep -Milliseconds 1000
+            $pending = Get-TcnSunshinePendingPairings
+        }
+        if (-not $target) {
+            if ($wantedId) { throw (New-TcnError 409 'PAIRING_NOT_FOUND' 'That pairing request is no longer waiting in Sunshine.') }
+            throw (New-TcnError 409 'NO_PENDING_PAIRING' 'No device of this session is waiting to pair. Select this PC in Moonlight so it shows a PIN, then submit that PIN.')
+        }
+        Write-TcnLog 'info' ("Pairing session {0}: pending request {1} from {2}." -f $sessionId, $target.id, $target.address)
+        $body = [ordered]@{ pairing_id = $target.id; pin = $pin; name = $clientName }
+    }
+
+    $r = Invoke-TcnSunshine -Method 'POST' -Path '/api/pin' -Body $body
     if (-not (Test-TcnSunshineStatusTrue $r)) {
-        Write-TcnLog 'info' ("Sunshine refused the PIN for session {0} (HTTP {1})." -f $sessionId, $r.Status)
+        $detail = ([string]$r.Text) -replace '\s+', ' '
+        if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }
+        Write-TcnLog 'info' ("Sunshine refused the PIN for session {0} (HTTP {1}): {2}" -f $sessionId, $r.Status, $detail)
         throw (New-TcnError 400 'PIN_REJECTED' 'Sunshine did not accept that PIN. Start pairing again in Moonlight and enter the new PIN.')
     }
 
