@@ -53,6 +53,20 @@ const csv = z
       .filter(Boolean),
   );
 
+/**
+ * DNS servers for the client file, or [] for no DNS line.
+ * Explicit WG_CLIENT_DNS wins ("none" = []); unset means the gateway in full
+ * mode (split-horizon names such as play.tcnical.com resolve to their LAN
+ * address, reachable through the tunnel) and nothing in split mode (the
+ * gateway's answers would point at addresses outside AllowedIPs).
+ */
+function resolveClientDns(c) {
+  const v = c.WG_CLIENT_DNS;
+  if (v) return v.toLowerCase() === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+  if (c.WG_CLIENT_ALLOWED_IPS?.length) return [];
+  return c.WG_TUNNEL_MODE === 'full' ? [c.WG_GATEWAY] : [];
+}
+
 const ipv4 = z.string().refine(isIPv4, { message: 'Must be an IPv4 address' });
 
 function isAllowedIpsCidr(entry) {
@@ -128,6 +142,10 @@ export const configSchema = z.object({
   WG_TUNNEL_ADDRESS: ipv4.default('10.10.50.254'),
   WG_PEER_POOL_START: ipv4.default('10.10.50.100'),
   WG_PEER_POOL_END: ipv4.default('10.10.50.250'),
+  // DNS pushed to session clients. Unset: WG_GATEWAY in full mode (the client's
+  // own resolver would answer play.tcnical.com with the WAN address, which a
+  // full tunnel cannot reach without NAT reflection), none in split mode.
+  // "none" turns it off; otherwise a comma-separated list of IPv4 addresses.
   WG_CLIENT_DNS: optionalString,
   // full = AllowedIPs 0.0.0.0/0, ::/0; split = gateway + booked PC only.
   WG_TUNNEL_MODE: z
@@ -360,6 +378,10 @@ export function loadConfig({ env, envFile, allowPlaceholders } = {}) {
     if (!c.COOKIE_SECURE) problems.push('COOKIE_SECURE must be true in production');
     if (new URL(c.APP_URL).protocol !== 'https:') problems.push('APP_URL must use https in production');
   }
+  if (c.WG_CLIENT_DNS && c.WG_CLIENT_DNS.toLowerCase() !== 'none') {
+    const bad = c.WG_CLIENT_DNS.split(',').map((s) => s.trim()).filter((s) => !isIPv4(s));
+    if (bad.length) problems.push('WG_CLIENT_DNS must be "none" or a comma-separated list of IPv4 addresses');
+  }
   if (problems.length) throw new ConfigError(problems);
 
   const derived = {
@@ -368,6 +390,7 @@ export function loadConfig({ env, envFile, allowPlaceholders } = {}) {
     pcRangeSize: rangeSize(c.PC_IP_RANGE_START, c.PC_IP_RANGE_END),
     subnetBroadcast: parseCidr(c.WG_SUBNET).broadcastIp,
     wgEndpoint: `${c.WG_ENDPOINT_HOST}:${c.WG_LISTEN_PORT}`,
+    wgClientDns: resolveClientDns(c),
     adminEmails: c.BOOTSTRAP_ADMIN_EMAILS.map((e) => e.toLowerCase()),
     allowlistEmails: c.ALLOWLIST_EMAILS.map((e) => e.toLowerCase()),
     isProduction: c.NODE_ENV === 'production',

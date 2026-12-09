@@ -108,7 +108,14 @@ Alex's laptop gets peer `10.10.50.105` for a session on PC `10.10.50.10`.
    follows `WG_TUNNEL_MODE`: `full` (default) = `0.0.0.0/0, ::/0`, so all of the
    laptop's traffic uses the tunnel and OPNsense must pass `wg_play` → internet
    (never to private networks); `split` = `10.10.50.1/32, 10.10.50.10/32` only.
-   `WG_CLIENT_ALLOWED_IPS` overrides both. The client file is named
+   `WG_CLIENT_ALLOWED_IPS` overrides both. In `full` mode the file also sets
+   `DNS = 10.10.50.1` (`WG_CLIENT_DNS`): Unbound answers `play.tcnical.com`
+   with its LAN address, whereas a public resolver returns the WAN address,
+   which a full-tunnel client can only reach if OPNsense has NAT reflection
+   for that port forward. The WireGuard rules must then pass peers to the
+   gateway on port 53 and to the reverse proxy on 443. Devices with
+   "Private DNS" / browser DNS-over-HTTPS ignore the pushed DNS; NAT
+   reflection covers them. The client file is named
    `<windows username><session id>.conf` (max 15 characters, no spaces).
 2. OPNsense decrypts it on the WireGuard interface. The filter matches
    *source in alias `tcn_pc_pc10`, destination `10.10.50.10`, port in
