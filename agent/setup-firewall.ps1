@@ -14,6 +14,8 @@
                                      omit with -NoBackendSunshineApi)
       * TCP 47984, 47989, 48010      only from the WireGuard peer pool
       * UDP 47998-48000, 48002, 48010 only from the WireGuard peer pool
+      * the same stream ports plus ICMPv4 echo (ping) from trusted local
+        networks, only when -LocalClientCidrs names them (off by default)
 
     Block (Windows Firewall block rules beat allow rules, so these also override
     Sunshine's own broad "allow from anywhere" rules)
@@ -38,6 +40,11 @@
     lateral inbound block again. Hosts inside the gaming subnet are never
     exempted.
 
+    Trusted local networks (-LocalClientCidrs) also survive a re-run: when the
+    parameter is not given, the networks in the existing rule "tcnical Play -
+    Moonlight stream from local networks (TCP)" are kept. -NoLocalClients
+    drops them.
+
 .PARAMETER BackendIp
     IPv4 address of the tcnical Play server as this PC sees it (BACKEND_SERVER_IP).
     Must be outside the gaming subnet.
@@ -46,11 +53,26 @@
     Internal IPv4 hosts this PC may still open connections to, e.g. a DNS server
     that is not the gateway. Everything else internal stays blocked.
 
+.PARAMETER LocalClientCidrs
+    IPv4 networks (CIDR, e.g. 10.0.20.0/24) whose devices may stream with
+    Moonlight directly, without WireGuard: stream ports and ping only. The
+    agent and Sunshine API stay portal-only and every other port stays
+    blocked. Networks may not overlap the gaming subnet or hold the portal.
+    Access from these networks is not tied to a booking: any device there
+    that is paired in Sunshine can connect. Omit to keep the networks set by
+    an earlier run.
+
+.PARAMETER NoLocalClients
+    Remove trusted local networks set by an earlier -LocalClientCidrs run.
+
 .PARAMETER Remove
     Delete the "tcnical Play" rule group and the peer-pool routes.
 
 .EXAMPLE
     .\setup-firewall.ps1 -BackendIp 192.168.10.5
+
+.EXAMPLE
+    .\setup-firewall.ps1 -BackendIp 192.168.10.5 -LocalClientCidrs 10.0.20.0/24, 10.0.0.0/24
 
 .EXAMPLE
     .\setup-firewall.ps1 -Remove
@@ -68,6 +90,8 @@ param(
     [string[]]$StreamUdpPorts = @('47998-48000', '48002', '48010'),
     [string]$InterfaceAlias = '',
     [string[]]$ExtraOutboundHosts = @(),
+    [string[]]$LocalClientCidrs = @(),
+    [switch]$NoLocalClients,
     [switch]$NoBackendSunshineApi,
     [switch]$AllowMulticast,
     [switch]$SkipRoutes,
@@ -107,7 +131,14 @@ function ConvertTo-TcnCidrRange {
     param([string]$Cidr)
     $parts = $Cidr.Split('/')
     $base = ConvertTo-TcnIpNumber $parts[0]
-    $bits = [int]$parts[1]
+    if ($parts[1].Contains('.')) {
+        # Windows reports rule addresses as 10.0.20.0/255.255.255.0
+        $mask = ConvertTo-TcnIpNumber $parts[1]
+        $bits = 32 - [int][math]::Round([math]::Log(4294967296 - $mask, 2))
+    } else {
+        $bits = [int]$parts[1]
+    }
+    if (($bits -lt 0) -or ($bits -gt 32)) { throw "$Cidr is not an IPv4 CIDR block." }
     $size = [int64][math]::Pow(2, 32 - $bits)
     $start = $base - ($base % $size)
     return (New-TcnRange $start ($start + $size - 1))
@@ -293,8 +324,40 @@ foreach ($r in @(Get-NetFirewallRule -DisplayName $adminWinrmRule -ErrorAction S
         if ($adminHosts -notcontains $text) { $adminHosts += $text }
     }
 }
+# Trusted local networks (-LocalClientCidrs): Moonlight without WireGuard.
+# Kept from the previous run unless given again or -NoLocalClients.
+$localRuleTcp = 'tcnical Play - Moonlight stream from local networks (TCP)'
+$localSource = 'parameter'
+if ($NoLocalClients) {
+    $LocalClientCidrs = @()
+} elseif (-not $PSBoundParameters.ContainsKey('LocalClientCidrs')) {
+    $localSource = 'kept from previous run'
+    $LocalClientCidrs = @()
+    foreach ($r in @(Get-NetFirewallRule -DisplayName $localRuleTcp -ErrorAction SilentlyContinue)) {
+        foreach ($a in @(($r | Get-NetFirewallAddressFilter).RemoteAddress)) {
+            $text = [string]$a
+            if ($text -match '^\d+\.\d+\.\d+\.\d+$') { $text = $text + '/32' }
+            if ($text -notmatch '^\d+\.\d+\.\d+\.\d+/[\d.]+$') { continue }
+            $range = ConvertTo-TcnCidrRange $text
+            $bits = 32 - [int][math]::Round([math]::Log($range.End - $range.Start + 1, 2))
+            $LocalClientCidrs += ('{0}/{1}' -f (ConvertFrom-TcnIpNumber $range.Start), $bits)
+        }
+    }
+}
+$localNets = @()
+$localRanges = @()
+foreach ($c in @($LocalClientCidrs | ForEach-Object { ([string]$_).Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    if ($c -notmatch '^\d+\.\d+\.\d+\.\d+/\d+$') { throw "LocalClientCidrs: '$c' is not an IPv4 CIDR block such as 10.0.20.0/24." }
+    $range = ConvertTo-TcnCidrRange $c
+    if (($range.Start -le $lan.End) -and ($range.End -ge $lan.Start)) { throw "LocalClientCidrs: $c overlaps the gaming subnet $LanCidr; other PCs and peers must stay blocked." }
+    if (($range.Start -le $backend) -and ($range.End -ge $backend)) { throw "LocalClientCidrs: $c contains the portal $BackendIp; name the client networks only." }
+    $norm = '{0}/{1}' -f (ConvertFrom-TcnIpNumber $range.Start), $c.Split('/')[1]
+    if ($localNets -notcontains $norm) { $localNets += $norm; $localRanges += $range }
+}
+
 $lateralKeep = @((New-TcnRange $backend $backend), (New-TcnRange $gateway $gateway), $pool)
 foreach ($h in $adminHosts) { $hn = ConvertTo-TcnIpNumber $h; $lateralKeep += (New-TcnRange $hn $hn) }
+$lateralKeep += $localRanges
 $lateralIn = @(Format-TcnIpRanges (Remove-TcnRanges $internalRanges $lateralKeep))
 Write-Verbose ('Lateral inbound block: {0}' -f ($lateralIn -join ','))
 $outKeep = @((New-TcnRange $gateway $gateway), $pool)
@@ -313,6 +376,19 @@ if ($adminHosts.Count -gt 0) {
     Write-Host ('Keeping admin WinRM exception (enable-admin-winrm.ps1) for: {0}' -f ($adminHosts -join ', '))
     Write-Host ''
 }
+if ($localNets.Count -gt 0) {
+    Write-Host ('Trusted local networks, Moonlight without WireGuard ({0}): {1}' -f $localSource, ($localNets -join ', '))
+    Write-Host ''
+}
+# Stream ports: blocked from everyone except the peer pool and the trusted
+# local networks.
+$notStreamClients = @(Format-TcnIpRanges (Remove-TcnRanges $allV4 (@($pool) + $localRanges)))
+# Every other port stays blocked from the trusted local networks, except for
+# admin WinRM hosts that happen to sit in one of them.
+$adminRanges = @()
+foreach ($h in $adminHosts) { $hn = ConvertTo-TcnIpNumber $h; $adminRanges += (New-TcnRange $hn $hn) }
+$localBlock = @()
+if ($localRanges.Count -gt 0) { $localBlock = @(Format-TcnIpRanges (Remove-TcnRanges $localRanges $adminRanges)) }
 
 Remove-TcnFirewallGroup
 Write-Host 'Creating rules:'
@@ -328,6 +404,14 @@ Add-TcnRule @{ DisplayName = 'Moonlight stream from peers (TCP)'; Direction = 'I
     Description = 'Moonlight/Sunshine TCP from WireGuard peers only; OPNsense narrows this to the booked peer.' }
 Add-TcnRule @{ DisplayName = 'Moonlight stream from peers (UDP)'; Direction = 'Inbound'; Action = 'Allow'; Protocol = 'UDP'; LocalPort = $streamUdp; RemoteAddress = $poolText
     Description = 'Moonlight/Sunshine UDP from WireGuard peers only.' }
+if ($localNets.Count -gt 0) {
+    Add-TcnRule @{ DisplayName = 'Moonlight stream from local networks (TCP)'; Direction = 'Inbound'; Action = 'Allow'; Protocol = 'TCP'; LocalPort = $streamTcp; RemoteAddress = $localNets
+        Description = 'Moonlight without WireGuard from trusted local networks (-LocalClientCidrs). Not tied to a booking: any paired device there can connect.' }
+    Add-TcnRule @{ DisplayName = 'Moonlight stream from local networks (UDP)'; Direction = 'Inbound'; Action = 'Allow'; Protocol = 'UDP'; LocalPort = $streamUdp; RemoteAddress = $localNets
+        Description = 'Moonlight without WireGuard from trusted local networks (-LocalClientCidrs).' }
+    Add-TcnRule @{ DisplayName = 'Ping from local networks'; Direction = 'Inbound'; Action = 'Allow'; Protocol = 'ICMPv4'; IcmpType = '8'; RemoteAddress = $localNets
+        Description = 'ICMPv4 echo request from trusted local networks (-LocalClientCidrs).' }
+}
 
 # --- Block: guarded ports from everyone else ---------------------------------
 if ($NoBackendSunshineApi) {
@@ -336,8 +420,8 @@ if ($NoBackendSunshineApi) {
 } else {
     Add-TcnRule @{ DisplayName = 'Block agent and Sunshine API except portal (TCP)'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = $apiPorts; RemoteAddress = $notBackend }
 }
-Add-TcnRule @{ DisplayName = 'Block Moonlight TCP except peers'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = $streamTcp; RemoteAddress = $notPool }
-Add-TcnRule @{ DisplayName = 'Block Moonlight UDP except peers'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; LocalPort = $streamUdp; RemoteAddress = $notPool }
+Add-TcnRule @{ DisplayName = 'Block Moonlight TCP except peers'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = $streamTcp; RemoteAddress = $notStreamClients }
+Add-TcnRule @{ DisplayName = 'Block Moonlight UDP except peers'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; LocalPort = $streamUdp; RemoteAddress = $notStreamClients }
 Add-TcnRule @{ DisplayName = 'Block guarded ports over IPv6 (TCP)'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = $guardedTcp; RemoteAddress = $v6All }
 Add-TcnRule @{ DisplayName = 'Block Moonlight UDP over IPv6'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; LocalPort = $streamUdp; RemoteAddress = $v6All }
 
@@ -346,10 +430,15 @@ Add-TcnRule @{ DisplayName = 'Block peers on other TCP ports'; Direction = 'Inbo
 Add-TcnRule @{ DisplayName = 'Block peers on other UDP ports'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; LocalPort = @(Get-TcnPortComplement $streamUdp); RemoteAddress = $poolText }
 Add-TcnRule @{ DisplayName = 'Block portal on other TCP ports'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = @(Get-TcnPortComplement $apiPorts); RemoteAddress = $BackendIp }
 Add-TcnRule @{ DisplayName = 'Block portal UDP'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; RemoteAddress = $BackendIp }
+if ($localBlock.Count -gt 0) {
+    Add-TcnRule @{ DisplayName = 'Block local networks on other TCP ports'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = @(Get-TcnPortComplement $streamTcp); RemoteAddress = $localBlock
+        Description = 'Trusted local networks get the stream ports and ping only (agent, Sunshine API, RDP and SMB stay closed).' }
+    Add-TcnRule @{ DisplayName = 'Block local networks on other UDP ports'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'UDP'; LocalPort = @(Get-TcnPortComplement $streamUdp); RemoteAddress = $localBlock }
+}
 
 # --- Block: lateral movement --------------------------------------------------
 Add-TcnRule @{ DisplayName = 'Block inbound from other internal hosts'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'Any'; RemoteAddress = $lateralIn
-    Description = 'Other gaming PCs (.2-.99), .251-.255 and every other private/CGNAT/link-local subnet. Gateway, portal and peer pool are handled by the rules above; admin WinRM hosts (enable-admin-winrm.ps1) are left out.' }
+    Description = 'Other gaming PCs (.2-.99), .251-.255 and every other private/CGNAT/link-local subnet. Gateway, portal, peer pool and trusted local networks (-LocalClientCidrs) are handled by the rules above; admin WinRM hosts (enable-admin-winrm.ps1) are left out.' }
 Add-TcnRule @{ DisplayName = 'Block outbound to other internal hosts'; Direction = 'Outbound'; Action = 'Block'; Protocol = 'Any'; RemoteAddress = $lateralOut
     Description = 'No new connections from this PC to other PCs or internal subnets. Internet traffic via the gateway is unaffected; replies to allowed inbound flows are unaffected.' }
 Add-TcnRule @{ DisplayName = 'Block inbound IPv6 link-local/ULA (TCP)'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; RemoteAddress = $v6Lateral }
