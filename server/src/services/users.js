@@ -102,13 +102,24 @@ export class UserService {
     return rows.map(toUserDto);
   }
 
+  /**
+   * Allowlist match for an e-mail: the admin-managed table first, then
+   * ALLOWLIST_EMAILS from the server env file. Exact match after trim +
+   * lower-case; anything else is not listed (fail closed).
+   * @returns {{role: 'admin'|'member', source: 'admin'|'env'}|null}
+   */
+  allowlistEntry(email) {
+    const e = String(email ?? '').trim().toLowerCase();
+    if (!e) return null;
+    const row = this.db.prepare('SELECT role FROM allowlist WHERE email = ?').get(e);
+    if (row) return { role: row.role, source: 'admin' };
+    if (this.config.derived.allowlistEmails.includes(e)) return { role: 'member', source: 'env' };
+    return null;
+  }
+
   /** Role granted by the allowlist (table first, then env), or null. */
   allowlistRole(email) {
-    const e = String(email).toLowerCase();
-    const row = this.db.prepare('SELECT role FROM allowlist WHERE email = ?').get(e);
-    if (row) return row.role;
-    if (this.config.derived.allowlistEmails.includes(e)) return 'member';
-    return null;
+    return this.allowlistEntry(email)?.role ?? null;
   }
 
   /**
@@ -122,7 +133,12 @@ export class UserService {
     if (!profile.emailVerified) throw forbidden('Your Google e-mail address is not verified.');
     const now = this.now();
     const isBootstrapAdmin = this.config.derived.adminEmails.includes(email);
-    const listedRole = this.allowlistRole(email);
+    const listed = this.allowlistEntry(email);
+    const listedRole = listed?.role ?? null;
+    // Why the account ends up approved (or not); written to the audit log so an
+    // unexpected approval can be traced to BOOTSTRAP_ADMIN_EMAILS, ALLOWLIST_EMAILS
+    // or an entry an admin added.
+    const listedVia = listed ? (listed.source === 'env' ? 'env_allowlist' : 'admin_allowlist') : null;
 
     let user = this.db.prepare('SELECT * FROM users WHERE google_sub = ?').get(profile.sub) ?? this.byEmail(email);
     let newlyApproved = false;
@@ -135,12 +151,15 @@ export class UserService {
     if (!user) {
       let role = 'member';
       let status = 'pending';
+      let approvedVia = null;
       if (isBootstrapAdmin) {
         role = 'admin';
         status = 'approved';
+        approvedVia = 'bootstrap_admin';
       } else if (listedRole && this.config.AUTO_APPROVE_ALLOWLIST) {
         role = listedRole;
         status = 'approved';
+        approvedVia = listedVia;
       } else if (!this.config.ALLOW_PENDING_SIGNUPS) {
         this.audit.write({ action: 'auth.login_refused', severity: 'warn', details: { email, reason: 'not_allowlisted' }, ip });
         throw forbidden('This Google account is not on the family allowlist.');
@@ -154,7 +173,7 @@ export class UserService {
         .lastInsertRowid;
       user = this.get(Number(id));
       newlyApproved = status === 'approved';
-      this.audit.write({ action: 'user.created', actorUserId: user.id, targetType: 'user', targetId: user.id, details: { email, role, status }, ip });
+      this.audit.write({ action: 'user.created', actorUserId: user.id, targetType: 'user', targetId: user.id, details: { email, role, status, approvedVia }, ip });
       if (status === 'pending') {
         this.notifier.notifyAdmins({ kind: 'info', title: 'New sign-up waiting for approval', body: `${user.name} (${email})` });
       }
@@ -162,12 +181,15 @@ export class UserService {
       // Promote on login when the env/allowlist says so (e.g. allowlist entry added later).
       let role = user.role;
       let status = user.status;
+      let approvedVia = null;
       if (isBootstrapAdmin && (role !== 'admin' || status !== 'approved')) {
         role = 'admin';
         status = 'approved';
+        approvedVia = 'bootstrap_admin';
       } else if (status === 'pending' && listedRole && this.config.AUTO_APPROVE_ALLOWLIST) {
         role = listedRole;
         status = 'approved';
+        approvedVia = listedVia;
       }
       newlyApproved = user.status !== 'approved' && status === 'approved';
       this.db
@@ -178,6 +200,9 @@ export class UserService {
         )
         .run(profile.sub, email, profile.name ?? user.name, profile.picture ?? user.avatar_url, role, status, status, now, now, now, user.id);
       user = this.get(user.id);
+      if (approvedVia) {
+        this.audit.write({ action: 'user.auto_approved', actorUserId: user.id, targetType: 'user', targetId: user.id, details: { email, role, approvedVia }, ip });
+      }
     }
 
     this.audit.write({ action: 'auth.login', actorUserId: user.id, targetType: 'user', targetId: user.id, details: { status: user.status }, ip });
@@ -272,13 +297,27 @@ export class UserService {
 
   // ---- Allowlist ----------------------------------------------------------
 
+  /**
+   * Everything that auto-approves on first sign-in: admin-managed rows
+   * (source 'admin') plus ALLOWLIST_EMAILS from the env file (source 'env',
+   * read-only here). A table row wins over an env entry for the same address.
+   */
   listAllowlist() {
-    return this.db
+    const rows = this.db
       .prepare(
         `SELECT a.email, a.role, a.note, a.created_at AS createdAt, u.id AS userId, u.status AS userStatus
          FROM allowlist a LEFT JOIN users u ON u.email = a.email ORDER BY a.email`,
       )
-      .all();
+      .all()
+      .map((r) => ({ ...r, source: 'admin' }));
+    const inTable = new Set(rows.map((r) => r.email));
+    const userByEmail = this.db.prepare('SELECT id, status FROM users WHERE email = ?');
+    for (const email of new Set(this.config.derived.allowlistEmails)) {
+      if (inTable.has(email)) continue;
+      const u = userByEmail.get(email);
+      rows.push({ email, role: 'member', note: null, createdAt: null, userId: u?.id ?? null, userStatus: u?.status ?? null, source: 'env' });
+    }
+    return rows.sort((a, b) => a.email.localeCompare(b.email));
   }
 
   addAllowlist({ email, role = 'member', note = null }, actor) {
@@ -292,12 +331,15 @@ export class UserService {
       )
       .run(e, role, note, actor.id, this.now());
     this.audit.write({ action: 'allowlist.added', actorUserId: actor.id, targetType: 'allowlist', targetId: e, details: { role } });
-    return this.listAllowlist().find((r) => r.email === e);
+    return this.listAllowlist().find((r) => r.email === e && r.source === 'admin');
   }
 
   removeAllowlist(email, actor) {
     const e = String(email).toLowerCase();
     const n = this.db.prepare('DELETE FROM allowlist WHERE email = ?').run(e).changes;
+    if (!n && this.config.derived.allowlistEmails.includes(e)) {
+      throw conflict('ENV_ALLOWLIST', 'This address comes from ALLOWLIST_EMAILS in the server env file. Remove it there and restart the portal.');
+    }
     if (!n) throw notFound('Allowlist entry');
     this.audit.write({ action: 'allowlist.removed', actorUserId: actor.id, targetType: 'allowlist', targetId: e });
     return true;

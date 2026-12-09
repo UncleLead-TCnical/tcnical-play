@@ -449,7 +449,7 @@ sudoedit /etc/tcnical-play/tcnical-play.env
 | `APP_TIMEZONE` | your IANA zone, e.g. `Europe/Berlin` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | from above |
 | `BOOTSTRAP_ADMIN_EMAILS` | your own Google address (becomes the first admin) |
-| `ALLOWLIST_EMAILS` | optional: family addresses approved on first sign-in |
+| `ALLOWLIST_EMAILS` | optional: family addresses approved on first sign-in (shown as "Server config" in Admin > Users & Access; full addresses only, exact match ignoring case; remove an address here and restart to stop auto-approving it) |
 | `OPNSENSE_URL` | `https://YOUR_OPNSENSE_IP` (plus `:port` if the GUI is not on 443) |
 | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | `apikey.txt` from step 1.9 |
 | `OPNSENSE_WG_SERVER_UUID` | uuid from step 1.11 |
