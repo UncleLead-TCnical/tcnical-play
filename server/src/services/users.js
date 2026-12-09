@@ -37,6 +37,7 @@ export function toUserDto(row) {
     status: row.status,
     windowsDisplayName: row.windows_display_name,
     windowsUsername: row.windows_username,
+    uiProfile: row.ui_profile ?? 'auto',
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
     approvedAt: row.approved_at,
@@ -55,6 +56,9 @@ function usernameStem(source) {
   const stem = (ascii || 'player').replace(/^[^a-z]+/, '') || 'player';
   return stem.slice(0, 12);
 }
+
+/** Values of users.ui_profile (migration 003). */
+export const UI_PROFILES = ['auto', 'standard', 'tablet'];
 
 /** Usernames the Windows host agent accepts (agent.ps1 Assert-TcnUsername). */
 export const WINDOWS_USERNAME_RE = /^[a-z][a-z0-9]{0,19}$/;
@@ -216,6 +220,17 @@ export class UserService {
       await this.registry.emit('onUserApproved', { user: toUserSnapshot(updated), approvedBy: actor.id });
     }
     return toUserDto(updated);
+  }
+
+  /** Account-wide UI profile: 'auto' (follow the device), 'standard' or 'tablet' (tablet & handheld mode). */
+  setUiProfile(id, uiProfile) {
+    if (!UI_PROFILES.includes(uiProfile)) throw badRequest('INVALID_UI_PROFILE', `uiProfile must be one of ${UI_PROFILES.join(', ')}.`);
+    const user = this.getOrThrow(id);
+    if (user.ui_profile !== uiProfile) {
+      this.db.prepare('UPDATE users SET ui_profile = ?, updated_at = ? WHERE id = ?').run(uiProfile, this.now(), id);
+      this.audit.write({ action: 'user.ui_profile_set', actorUserId: id, targetType: 'user', targetId: id, details: { uiProfile } });
+    }
+    return toUserDto(this.get(id));
   }
 
   /** First-launch setup: the display name for the user's Windows account. */

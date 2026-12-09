@@ -10,6 +10,7 @@
 import { useEffect } from 'react';
 import { AppProvider, useApp } from './AppContext.jsx';
 import { SessionProvider, useSessions } from './SessionContext.jsx';
+import { UiProfileProvider } from './UiProfileContext.jsx';
 import AppShell from './components/AppShell.jsx';
 import Toasts from './components/Toasts.jsx';
 import { Alert, Button, Spinner } from './components/ui.jsx';
@@ -25,8 +26,10 @@ export default function App() {
   return (
     <AppProvider>
       <SessionProvider>
-        <Screens />
-        <Toasts />
+        <UiProfileProvider>
+          <Screens />
+          <Toasts />
+        </UiProfileProvider>
       </SessionProvider>
     </AppProvider>
   );

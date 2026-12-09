@@ -28,7 +28,8 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | Method | Path | Body / query | Result |
 |--------|------|--------------|--------|
 | GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
-| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes } }` |
+| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
+| PUT | `/api/me/preferences` | `{ uiProfile: "auto"\|"standard"\|"tablet" }` | `{ user }`: account-wide tablet & handheld preference (a device-local choice in the browser still wins) |
 | PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` once (`<name>`, `<name>2`, ...; must match `^[a-z][a-z0-9]{0,19}$`, the agent's rule) |
 | GET | `/api/notifications?unread=1` | – | `{ notifications }` |
 | POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
@@ -40,8 +41,8 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | POST | `/api/bookings` | `{ pcId, startsAt, endsAt, note? }` | `201 { booking }`; `409 BOOKING_OVERLAP / USER_BUSY / TOO_MANY_BOOKINGS / QUOTA_DAILY / QUOTA_WEEKLY`, `400 UNALIGNED / TOO_SHORT / TOO_LONG / IN_PAST / TOO_FAR` |
 | DELETE | `/api/bookings/:id` | – | cancel (owner before start; admin anytime) |
 | GET | `/api/sessions/current` | – | `{ sessions }` live sessions of the caller |
-| POST | `/api/sessions` | `{ bookingId }` | `202 { session }` status `provisioning`; progress via SSE |
-| POST | `/api/sessions/connect-now` | `{ pcId, minutes }` | `202 { booking, session }` instant booking + session |
+| POST | `/api/sessions` | `{ bookingId, clientProfile? }` | `202 { session }` status `provisioning`; progress via SSE |
+| POST | `/api/sessions/connect-now` | `{ pcId, minutes, clientProfile? }` | `202 { booking, session }` instant booking + session. `clientProfile` (`standard`\|`tablet`) is recorded as `session.inputProfile` |
 | GET | `/api/sessions/:id` | – | `{ session: { status, endsAt, secondsLeft, peerIp, pc, configAvailable, sunshinePaired, windowsUsername, … } }` |
 | GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
@@ -116,8 +117,8 @@ otherwise `AGENT_SHARED_SECRET`.
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown }` |
-| POST | `/session/prepare` | `{ sessionId, username, displayName }` | `{ ok, username, created }`: `New-LocalUser -FullName displayName`, member of `Users` |
+| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"` |
+| POST | `/session/prepare` | `{ sessionId, username, displayName, inputProfile }` | `{ ok, username, created, inputProfile }`: `New-LocalUser -FullName displayName`, member of `Users`. `inputProfile` (optional, agent 1.1+, sent only with `HOST_TOUCH_HELPERS=true`): `"tablet"` turns on the touch keyboard helpers for the player, `"standard"` removes them; the response echoes `{ requested, applied, deferred, error }` and never fails the prepare |
 | POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff }` |
 | POST | `/sunshine/pair` | `{ sessionId, pin, clientName }` | `{ ok, clientUuid }`; Sunshine refusal → HTTP 4xx `{ ok: false, error: "PIN_REJECTED" }` |
 | POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all", clientUuid, clientName }` | `{ ok, removed }` |

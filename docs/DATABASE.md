@@ -38,13 +38,13 @@ erDiagram
 
 | Table | Purpose | Key rules |
 |-------|---------|-----------|
-| `users` | Google accounts, role (`admin`/`member`), status (`pending`/`approved`/`disabled`), first-launch Windows display name and stable local username | e-mail unique (case-insensitive); `google_sub` unique |
+| `users` | Google accounts, role (`admin`/`member`), status (`pending`/`approved`/`disabled`), first-launch Windows display name and stable local username, `ui_profile` (`auto`/`standard`/`tablet`, [tablet & handheld mode](TABLET_HANDHELD.md)) | e-mail unique (case-insensitive); `google_sub` unique |
 | `allowlist` | family e-mails pre-approved with a role | matched on first sign-in |
 | `http_sessions` | server-side login sessions (hash of cookie id) + CSRF token | deleting rows signs users out everywhere |
 | `oauth_states` | OAuth `state`, `nonce`, PKCE verifier, return path | short-lived, cleaned by a job |
-| `pcs` | fleet: specs, static IP, MAC, firewall alias, agent port/token, Sunshine credentials/cert pin, live power/agent/Sunshine state | IP, MAC, slug, alias unique; MAC stored upper-case `AA:BB:…` |
+| `pcs` | fleet: specs, static IP, MAC, firewall alias, agent port/token, Sunshine credentials/cert pin, live power/agent/Sunshine state, `host_os` (`windows`; `linux` listed but refuses sessions) | IP, MAC, slug, alias unique; MAC stored upper-case `AA:BB:…` |
 | `bookings` | reservations per PC | `ends_at > starts_at`; **triggers abort overlapping `scheduled`/`active` bookings on the same PC** (`BOOKING_OVERLAP`), half-open intervals so back-to-back slots work |
-| `sessions` | one per started booking: WireGuard peer (IP, OPNsense uuid, keys), Sunshine client, Windows user, revocation checkpoints and retry state | **unique live session per PC** and **unique live peer IP** (partial indexes over `provisioning`/`active`/`ending`) |
+| `sessions` | one per started booking: WireGuard peer (IP, OPNsense uuid, keys), Sunshine client, Windows user, revocation checkpoints and retry state, `input_profile` the client reported (`standard`/`tablet`/NULL) | **unique live session per PC** and **unique live peer IP** (partial indexes over `provisioning`/`active`/`ending`) |
 | `notifications` | toasts and session warnings, delivered over SSE | |
 | `audit_log` | every security-relevant action: logins, approvals, bookings, provisioning, each revocation step, power actions, plugin failures and vetoes | indexed by time, target, action |
 | `plugin_state` | per-plugin admin toggle, version, load status, last error | |

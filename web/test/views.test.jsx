@@ -214,5 +214,7 @@ describe('admin console', () => {
     expect(created).toMatchObject({ slug: 'pc10', name: 'Gaming PC', ipAddress: '10.10.50.10', macAddress: 'AA:BB:CC:DD:EE:FF', enabled: true });
     expect(created).not.toHaveProperty('agentToken');
     expect(created).not.toHaveProperty('firewallAlias');
+    expect(created).not.toHaveProperty('hostOs');
+    expect(pcBody({ ...form, hostOs: 'linux' }, pc)).toEqual({ name: 'Gaming PC', hostOs: 'linux' });
   });
 });

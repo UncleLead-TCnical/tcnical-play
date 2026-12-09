@@ -34,6 +34,7 @@ import { minutes } from '../lib/time.js';
 import { toUserSnapshot } from './users.js';
 import { toPcSnapshot } from './pcs.js';
 import { toBookingSnapshot } from './bookings.js';
+import { createPlatforms, hostPlatformFor, normalizeInputProfile } from '../platform/index.js';
 
 /** Short tunnel/file name for a session: "<windows username><session id>.conf". */
 function sessionConfigFileName(s, u, pc) {
@@ -60,8 +61,10 @@ export function toSessionSnapshot(s) {
 }
 
 export class SessionService {
-  constructor({ db, config, logger, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, now = () => Date.now() }) {
+  constructor({ db, config, logger, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, platforms, now = () => Date.now() }) {
     Object.assign(this, { db, config, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, now });
+    /** Host OS layer (server/src/platform): Windows today, Linux stub. */
+    this.platforms = platforms ?? createPlatforms(config);
     this.logger = logger?.child ? logger.child({ component: 'sessions' }) : logger;
     this.mutex = new KeyedMutex();
     /** @type {Map<number, Promise<void>>} in-flight provisioning, by session id */
@@ -108,6 +111,7 @@ export class SessionService {
       configDownloadedAt: owner ? s.config_downloaded_at : null,
       sunshinePaired: Boolean(s.sunshine_paired_at),
       windowsUsername: owner ? s.windows_username ?? u?.windows_username ?? null : null,
+      inputProfile: s.input_profile ?? null,
       revocation: viewer?.role === 'admin'
         ? {
             firewallRevokedAt: s.firewall_revoked_at,
@@ -163,7 +167,7 @@ export class SessionService {
    * Start the session for a booking. Returns immediately with status
    * 'provisioning'; the result arrives via SSE (or `whenProvisioned(id)`).
    */
-  async start({ bookingId, user }) {
+  async start({ bookingId, user, clientProfile }) {
     const booking = this.bookings.getOrThrow(bookingId);
     if (booking.user_id !== user.id && user.role !== 'admin') throw forbidden('This is not your booking.');
     const owner = booking.user_id === user.id ? user : this.users.getOrThrow(booking.user_id);
@@ -181,6 +185,8 @@ export class SessionService {
     if (now >= booking.ends_at) throw conflict('BOOKING_OVER', 'This booking has already ended.');
     const pc = this.pcs.getOrThrow(booking.pc_id);
     if (!pc.enabled) throw conflict('PC_DISABLED', `${pc.name} is disabled.`);
+    hostPlatformFor(this.platforms, pc).assertSessionsSupported(pc);
+    const inputProfile = this.config.TABLET_HANDHELD_MODE === 'off' ? null : normalizeInputProfile(clientProfile);
 
     await this.registry.guard('beforeSessionStart', {
       user: toUserSnapshot(owner),
@@ -200,10 +206,10 @@ export class SessionService {
       const id = Number(
         this.db
           .prepare(
-            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, windows_username, created_at, updated_at)
-             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?)`,
+            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, windows_username, input_profile, created_at, updated_at)
+             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?)`,
           )
-          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, owner.windows_username, now, now).lastInsertRowid,
+          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, owner.windows_username, inputProfile, now, now).lastInsertRowid,
       );
       const peerName = `tcnical-s${id}-${pc.slug}`.slice(0, 64);
       this.db
@@ -218,7 +224,7 @@ export class SessionService {
       actorUserId: user.id,
       targetType: 'session',
       targetId: sessionId,
-      details: { bookingId: booking.id, pcId: pc.id, peerIp: this.get(sessionId).wg_peer_ip },
+      details: { bookingId: booking.id, pcId: pc.id, peerIp: this.get(sessionId).wg_peer_ip, inputProfile },
     });
     await this.pcs.refreshStatus(pc.id, 'session_provisioning');
 
@@ -237,13 +243,13 @@ export class SessionService {
   }
 
   /** Create an instant booking and start it ("Connect Now"). */
-  async connectNow({ user, pcId, durationMinutes }) {
+  async connectNow({ user, pcId, durationMinutes, clientProfile }) {
     if (!user.windows_display_name) {
       throw conflict('NEEDS_DISPLAY_NAME', 'Choose the name for your Windows account before your first session.');
     }
     const booking = await this.bookings.createInstant({ user, pcId, durationMinutes });
     try {
-      return { booking: this.bookings.dto(booking.id, user), session: await this.start({ bookingId: booking.id, user }) };
+      return { booking: this.bookings.dto(booking.id, user), session: await this.start({ bookingId: booking.id, user, clientProfile }) };
     } catch (err) {
       await this.bookings.cancel(booking.id, user, { reason: 'session_start_refused' }).catch(() => undefined);
       throw err;
@@ -297,9 +303,14 @@ export class SessionService {
         sessionId,
         username: user.windows_username,
         displayName: user.windows_display_name,
+        ...hostPlatformFor(this.platforms, pc).prepareFields({ inputProfile: s.input_profile }),
       });
       this.#touch(sessionId, { windows_username: prep.username ?? user.windows_username });
-      step('agent_prepared', { username: prep.username ?? user.windows_username, created: Boolean(prep.created) });
+      step('agent_prepared', {
+        username: prep.username ?? user.windows_username,
+        created: Boolean(prep.created),
+        ...(prep.inputProfile ? { inputProfile: prep.inputProfile } : {}),
+      });
 
       // 6. Live. The booking may have been shortened/ended while we worked.
       s = this.get(sessionId);

@@ -1,0 +1,12 @@
+/** Shared by the host platform implementations (no imports, so no cycles). */
+export const HOST_OS = ['windows', 'linux'];
+export const INPUT_PROFILES = ['standard', 'tablet'];
+
+/** Capability a host agent reports in GET /health when it can apply input profiles. */
+export const CAP_INPUT_PROFILE = 'input-profile';
+
+/** Capabilities from a stored or live health payload. */
+export function reportedCapabilities(health) {
+  const caps = health?.capabilities;
+  return Array.isArray(caps) ? caps.filter((c) => typeof c === 'string') : [];
+}

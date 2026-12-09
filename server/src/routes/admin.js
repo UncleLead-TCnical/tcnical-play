@@ -26,6 +26,7 @@ const pcInput = z.object({
   sunshineUsername: z.string().max(100).nullable().optional(),
   sunshinePassword: z.string().max(200).nullable().optional(),
   sunshineCertSha256: z.string().max(100).nullable().optional(),
+  hostOs: z.enum(['windows', 'linux']).optional(),
 });
 
 export default async function adminRoutes(app, { config, db, services, registry, scheduler }) {

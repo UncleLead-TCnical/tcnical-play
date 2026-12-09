@@ -6,6 +6,7 @@
 import { useMemo, useState } from 'react';
 import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
+import { useUiProfile, clientProfileBody } from '../UiProfileContext.jsx';
 import { Alert, Button, ConfirmDialog, Empty, ErrorAlert, Field, LoadingBlock, Modal, Pill, Segmented } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
 import { useAsync, useDebounced, useEvent, useNow } from '../lib/hooks.js';
@@ -236,6 +237,7 @@ const DURATIONS = [30, 60, 90, 120, 180];
 /** Pick a duration and start an instant booking + session (POST /api/sessions/connect-now). */
 export function ConnectNowDialog({ pc, onClose }) {
   const app = useApp();
+  const ui = useUiProfile();
   const { api, tz } = app;
   const { upsert, openSession } = useSessions();
   const toast = useToast();
@@ -263,7 +265,7 @@ export function ConnectNowDialog({ pc, onClose }) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.post('/api/sessions/connect-now', { pcId: pc.id, minutes });
+      const res = await api.post('/api/sessions/connect-now', { pcId: pc.id, minutes, ...clientProfileBody(ui) });
       upsert(res.session);
       openSession(res.session.id);
       onClose();

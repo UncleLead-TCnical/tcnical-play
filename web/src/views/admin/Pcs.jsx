@@ -240,6 +240,7 @@ const EMPTY = {
   clearSunshinePassword: false,
   sunshineCertSha256: '',
   firewallAlias: '',
+  hostOs: 'windows',
 };
 
 function fromPc(pc) {
@@ -260,6 +261,7 @@ function fromPc(pc) {
     sunshinePort: pc.sunshinePort ?? '',
     sunshineUsername: pc.sunshineUsername ?? '',
     sunshineCertSha256: pc.sunshineCertSha256 ?? '',
+    hostOs: pc.hostOs ?? 'windows',
     firewallAlias: pc.firewallAlias ?? '',
   };
 }
@@ -291,6 +293,7 @@ export function pcBody(form, original) {
   if (form.clearSunshinePassword) body.sunshinePassword = null;
   else if (form.sunshinePassword) body.sunshinePassword = form.sunshinePassword;
   if (!original && form.firewallAlias.trim()) body.firewallAlias = form.firewallAlias.trim();
+  if (form.hostOs && form.hostOs !== (original ? base.hostOs : 'windows')) body.hostOs = form.hostOs;
   return body;
 }
 
@@ -374,6 +377,12 @@ function PcForm({ pc, onClose, onSaved }) {
         </div>
         {advanced ? (
           <>
+            <Field label="Host OS" hint="Linux hosts are listed but cannot start sessions yet.">
+              <select className="input" value={form.hostOs} onChange={set('hostOs')}>
+                <option value="windows">Windows</option>
+                <option value="linux">Linux (not supported yet)</option>
+              </select>
+            </Field>
             <Field label="Agent port" hint="Default 47800.">
               <input className="input" type="number" min={1} max={65535} value={form.agentPort} onChange={set('agentPort')} />
             </Field>

@@ -67,7 +67,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.0.0'
+$AgentVersion = '1.1.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -896,6 +896,92 @@ function Switch-TcnConsoleUser {
     return @{ switched = $false; activeUser = $current }
 }
 
+# -----------------------------------------------------------------------------
+# Input profiles (tablet & handheld mode, docs/TABLET_HANDHELD.md)
+# -----------------------------------------------------------------------------
+# "tablet" turns on the touch keyboard for the player's account: it pops up
+# when a text field gets touch focus (desktop mode auto-invoke) and the
+# keyboard button shows in the taskbar. "standard" removes both values again
+# (Windows defaults). The values live in the player's own hive, which is only
+# loaded while the player is signed in, so a request that arrives before the
+# sign-in finishes is kept in memory and applied by Invoke-TcnTick.
+$script:InputProfiles = @('standard', 'tablet')
+$script:TabletTipSubKey = 'Software\Microsoft\TabletTip\1.7'
+$script:TabletTipValues = @('EnableDesktopModeAutoInvoke', 'TipbandDesiredVisibility')
+$script:PendingInputProfiles = @{}
+
+function Get-TcnUserSid {
+    param([string]$UserName)
+    try {
+        $account = New-Object System.Security.Principal.NTAccount($env:COMPUTERNAME, $UserName)
+        return $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return $null
+    }
+}
+
+# Returns $true when written, $false when the player's hive is not loaded yet.
+function Set-TcnInputProfileValues {
+    param([string]$UserName, [string]$ProfileName)
+    $sid = Get-TcnUserSid $UserName
+    if (-not $sid) { return $false }
+    $hive = 'Registry::HKEY_USERS\' + $sid
+    if (-not (Test-Path -LiteralPath $hive)) { return $false }
+    $key = $hive + '\' + $script:TabletTipSubKey
+    if ($ProfileName -eq 'tablet') {
+        if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
+        foreach ($name in $script:TabletTipValues) {
+            $null = New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value 1 -Force
+        }
+    } elseif (Test-Path -LiteralPath $key) {
+        foreach ($name in $script:TabletTipValues) {
+            Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+        }
+    }
+    return $true
+}
+
+# Never throws: input helpers must not break /session/prepare.
+function Set-TcnPlayerInputProfile {
+    param([string]$UserName, [string]$ProfileName, $SessionId)
+    $result = [ordered]@{ requested = $ProfileName; applied = $false; deferred = $false; error = $null }
+    try {
+        if (Set-TcnInputProfileValues -UserName $UserName -ProfileName $ProfileName) {
+            $result.applied = $true
+            $script:PendingInputProfiles.Remove($UserName)
+        } else {
+            $result.deferred = $true
+            $script:PendingInputProfiles[$UserName] = [ordered]@{ Profile = $ProfileName; SessionId = $SessionId; Until = (Get-Date).AddMinutes(10) }
+        }
+        Write-TcnLog 'info' ("Input profile '{0}' for '{1}' (session {2}): applied={3} deferred={4}." -f $ProfileName, $UserName, $SessionId, $result.applied, $result.deferred)
+    } catch {
+        $result.error = $_.Exception.Message
+        Write-TcnLog 'warn' ("Input profile '{0}' for '{1}' failed: {2}" -f $ProfileName, $UserName, $result.error)
+    }
+    return $result
+}
+
+# Called from Invoke-TcnTick: apply profiles whose player has signed in since.
+function Update-TcnPendingInputProfiles {
+    foreach ($name in @($script:PendingInputProfiles.Keys)) {
+        $p = $script:PendingInputProfiles[$name]
+        if ((Get-Date) -gt $p.Until) {
+            $script:PendingInputProfiles.Remove($name)
+            Write-TcnLog 'warn' ("Input profile '{0}' for '{1}' dropped: the player did not sign in within 10 minutes." -f $p.Profile, $name)
+            continue
+        }
+        try {
+            if (Set-TcnInputProfileValues -UserName $name -ProfileName $p.Profile) {
+                $script:PendingInputProfiles.Remove($name)
+                Write-TcnLog 'info' ("Input profile '{0}' applied for '{1}' (session {2}) after sign-in." -f $p.Profile, $name, $p.SessionId)
+            }
+        } catch {
+            $script:PendingInputProfiles.Remove($name)
+            Write-TcnLog 'warn' ("Input profile '{0}' for '{1}' failed: {2}" -f $p.Profile, $name, $_.Exception.Message)
+        }
+    }
+}
+
 function Invoke-TcnSessionPrepare {
     param($Body)
     $username = Assert-TcnUsername (Get-TcnField $Body 'username')
@@ -949,12 +1035,25 @@ function Invoke-TcnSessionPrepare {
     Write-TcnUsers $users
 
     $switch = Switch-TcnConsoleUser -UserName $username -Password $password -Users $users
+
+    # Optional (agent 1.1+): tablet/handheld helpers for the player's account.
+    $inputResult = $null
+    $requestedProfile = [string](Get-TcnField $Body 'inputProfile')
+    if ($requestedProfile) {
+        if ($script:InputProfiles -contains $requestedProfile) {
+            $inputResult = Set-TcnPlayerInputProfile -UserName $username -ProfileName $requestedProfile -SessionId $sessionId
+        } else {
+            Write-TcnLog 'warn' ("Ignoring unknown inputProfile '{0}' for session {1}." -f $requestedProfile, $sessionId)
+        }
+    }
+
     return [ordered]@{
-        ok         = $true
-        username   = $username
-        created    = $created
-        switched   = [bool]$switch.switched
-        activeUser = $(if ($switch.activeUser) { $switch.activeUser } else { $null })
+        ok           = $true
+        username     = $username
+        created      = $created
+        switched     = [bool]$switch.switched
+        activeUser   = $(if ($switch.activeUser) { $switch.activeUser } else { $null })
+        inputProfile = $inputResult
     }
 }
 
@@ -971,6 +1070,7 @@ function Invoke-TcnSessionTeardown {
 
     $null = Restore-TcnAdminAutoLogon
     $script:PendingAutoLogonRestore = $null
+    $script:PendingInputProfiles.Remove($username)
 
     $loggedOff = $false
     foreach ($s in @([TcnNative.Wts]::Sessions() | Where-Object { $_.UserName -ieq $username })) {
@@ -1264,6 +1364,7 @@ function Invoke-TcnHealth {
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
+        capabilities    = @('input-profile')
     }
 }
 
@@ -1423,6 +1524,9 @@ function Invoke-TcnTick {
             }
         }
     }
+
+    # 4. Input profiles waiting for the player's sign-in (tablet & handheld mode).
+    if ($script:PendingInputProfiles.Count -gt 0) { Update-TcnPendingInputProfiles }
 }
 
 function Start-TcnAgent {
