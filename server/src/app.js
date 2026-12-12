@@ -35,6 +35,7 @@ import { PcService } from './services/pcs.js';
 import { BookingService } from './services/bookings.js';
 import { SessionService } from './services/sessions.js';
 import { VpnProfileService } from './services/vpnProfiles.js';
+import { CoopService } from './services/coop.js';
 import { registerCoreJobs } from './jobs/core.js';
 
 import healthRoutes from './routes/health.js';
@@ -43,6 +44,7 @@ import pcRoutes from './routes/pcs.js';
 import bookingRoutes from './routes/bookings.js';
 import sessionRoutes from './routes/sessions.js';
 import vpnRoutes from './routes/vpn.js';
+import coopRoutes from './routes/coop.js';
 import adminRoutes from './routes/admin.js';
 import { builtInPlugins } from './plugins/index.js';
 
@@ -115,8 +117,12 @@ export async function buildApp({ config, db, logger, adapters = {}, plugins = bu
   const sessions = new SessionService({ ...deps, logger: log, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles });
   vpnProfiles.attachSessions(sessions);
   users.vpnProfiles = vpnProfiles;
+  const coop = new CoopService({ ...deps, logger: log, users, pcs, sessions, vpnProfiles, opnsense, agent, sunshine });
+  sessions.coop = coop;
+  vpnProfiles.coop = coop;
+  users.coop = coop;
 
-  const services = { audit, notifier, notify: notifier, users, pcs, bookings, sessions, vpnProfiles, opnsense, agent, sunshine, sessionStore, google };
+  const services = { audit, notifier, notify: notifier, users, pcs, bookings, sessions, vpnProfiles, coop, opnsense, agent, sunshine, sessionStore, google };
   for (const name of ['audit', 'notify', 'users', 'pcs', 'bookings', 'sessions', 'opnsense', 'agent', 'sunshine']) {
     registry.provideService(name, services[name]);
   }
@@ -189,6 +195,7 @@ export async function buildApp({ config, db, logger, adapters = {}, plugins = bu
       await bookingRoutes(api, routeDeps);
       await sessionRoutes(api, routeDeps);
       await vpnRoutes(api, routeDeps);
+      await coopRoutes(api, routeDeps);
       await api.register(async (admin) => adminRoutes(admin, routeDeps), { prefix: '/admin' });
       await registry.mountRoutes(api);
     },

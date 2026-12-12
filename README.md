@@ -24,6 +24,7 @@ the firewall permission and the Sunshine pairing are revoked automatically.
 | [docs/PLUGINS.md](docs/PLUGINS.md) | writing a module: hooks, routes, jobs, UI slots |
 | [docs/API.md](docs/API.md) | HTTP API (member, admin, modules) and the Windows agent contract |
 | [docs/VPN_PROFILES.md](docs/VPN_PROFILES.md) | persistent per-user WireGuard profiles, server-side revocation, switching the tunnel off on Android/iOS |
+| [docs/COOP.md](docs/COOP.md) | co-op / shared sessions: owner-approved guests, what they share on one Sunshine stream, revocation, PC prerequisites |
 | [docs/AGENT.md](docs/AGENT.md) | Windows host agent: install, HMAC auth, session switching, firewall |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | step-by-step deployment (OPNsense, Linux portal, Windows PCs) and end-to-end verification |
 | `.env.example` | every setting with comments; placeholders only |

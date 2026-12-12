@@ -164,6 +164,10 @@ export const configSchema = z.object({
   // Persistent per-user profiles (docs/VPN_PROFILES.md): the .conf is imported once and
   // only revoked server-side; sessions just open/close the PC's firewall alias.
   WG_PERSISTENT_PROFILES: bool(false),
+  // Co-op / shared sessions (docs/COOP.md): owners let other users join a running session.
+  COOP_ENABLED: bool(false),
+  // Guests per session on top of the owner (also capped by Sunshine's Maximum Connected Clients - 1).
+  COOP_MAX_PARTICIPANTS: int(1, 1, 4),
   // AllowedIPs of persistent profiles. Empty = WG_SUBNET. Never 0.0.0.0/0 or ::/0, so a
   // tunnel left on (or revoked) never captures the device's internet.
   WG_PROFILE_ALLOWED_IPS: csv.refine((list) => list.every(isAllowedIpsCidr), {
@@ -286,6 +290,9 @@ export function validateNetworkLayout(c) {
   }
   if (c.WG_GATEWAY === c.WG_TUNNEL_ADDRESS) {
     problems.push('WG_TUNNEL_ADDRESS must differ from WG_GATEWAY (OPNsense cannot hold the same address on two interfaces)');
+  }
+  if (c.COOP_ENABLED && !c.WG_PERSISTENT_PROFILES) {
+    problems.push('COOP_ENABLED=true needs WG_PERSISTENT_PROFILES=true (co-op guests connect with their own persistent VPN profile)');
   }
   for (const cidr of c.WG_PROFILE_ALLOWED_IPS ?? []) {
     if (/^(0\.0\.0\.0|::)\/0$/.test(cidr.trim())) {

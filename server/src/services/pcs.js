@@ -13,6 +13,7 @@ import { normalizeMac, ipInRange, isIPv4, isMac } from '../core/net.js';
 import { encryptSecret, randomToken } from '../core/crypto.js';
 import { badRequest, conflict, fromSqliteError, notFound } from '../lib/errors.js';
 import { HOST_OS, reportedCapabilities } from '../platform/constants.js';
+import { coopHostStatus, createPlatforms } from '../platform/index.js';
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,15}$/;
 
@@ -102,6 +103,13 @@ export class PcService {
     return t;
   }
 
+  #coopReady(pc) {
+    if (!this.config.COOP_ENABLED || !this.config.WG_PERSISTENT_PROFILES) return false;
+    this.platforms ??= createPlatforms(this.config);
+    const host = coopHostStatus(this.platforms, pc);
+    return host.supported && host.maxClients >= 2;
+  }
+
   /** Public DTO for the fleet grid. Admins also see network/agent details. */
   toDto(pc, { liveSession, nextBooking, isAdmin, now = this.now() } = {}) {
     const status = this.deriveStatus(pc, { liveSession, nextBooking, now });
@@ -126,6 +134,8 @@ export class PcService {
         ? { bookingId: nextBooking.id, userId: nextBooking.user_id, playerName: nextBooking.player_name, startsAt: nextBooking.starts_at, endsAt: nextBooking.ends_at }
         : null,
       nextAvailableAt: status === 'disabled' ? null : this.nextAvailableAt(pc.id, now),
+      // Co-op: a running session here can take guests (server switch + agent 1.3 + Sunshine channels >= 2).
+      coopReady: this.#coopReady(pc),
     };
     if (isAdmin) {
       Object.assign(dto, {

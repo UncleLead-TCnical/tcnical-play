@@ -20,6 +20,7 @@ export const EVENT_NAMES = Object.freeze([
   'plugins',
   'audit',
   'session_admin',
+  'coop',
 ]);
 
 export class EventHub {

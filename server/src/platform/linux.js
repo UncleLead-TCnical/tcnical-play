@@ -44,6 +44,10 @@ export class LinuxHostPlatform {
     return false;
   }
 
+  coopStatus() {
+    return { supported: false, reason: 'HOST_UNSUPPORTED', maxClients: 1, viewOnly: false };
+  }
+
   prepareFields() {
     return {};
   }

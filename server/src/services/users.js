@@ -233,7 +233,10 @@ export class UserService {
       )
       .run(nextStatus, nextRole, now, nextStatus, actor.id, nextStatus, now, id);
     if (nextStatus === 'disabled') this.db.prepare('DELETE FROM http_sessions WHERE user_id = ?').run(id);
-    // Disabled accounts lose their persistent VPN profile server-side (set in app.js).
+    // Disabled accounts leave every co-op session, then lose their VPN profile (both set in app.js).
+    if (nextStatus === 'disabled' && user.status !== 'disabled' && this.coop) {
+      await this.coop.endForUser(id, 'user_disabled').catch(() => undefined);
+    }
     if (nextStatus === 'disabled' && user.status !== 'disabled' && this.vpnProfiles) {
       await this.vpnProfiles.revokeForUser(id, { reason: 'user_disabled', actor }).catch(() => undefined);
     }

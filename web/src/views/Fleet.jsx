@@ -9,6 +9,7 @@ import { useSessions } from '../SessionContext.jsx';
 import { useUiProfile, clientProfileBody } from '../UiProfileContext.jsx';
 import { Alert, Button, ConfirmDialog, Empty, ErrorAlert, Field, LoadingBlock, Modal, Pill, Segmented } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
+import { AskToJoin } from '../components/Coop.jsx';
 import { useAsync, useDebounced, useEvent, useNow } from '../lib/hooks.js';
 import { pcStatus } from '../lib/status.js';
 import { formatDateTime, formatDuration, formatRelative, formatTime, MINUTE } from '../lib/time.js';
@@ -150,6 +151,7 @@ function PcCard({ pc, mySession, onConnect, onChanged }) {
         <Button icon="calendar" disabled={pc.status === 'disabled'} onClick={() => navigate(`/book?pcId=${pc.id}`)}>
           Book
         </Button>
+        <AskToJoin pc={pc} />
         {actions.map((item) => (
           <Button key={item.key} size="sm" variant="ghost" icon={item.icon ?? 'puzzle'} loading={running === item.key} onClick={() => runAction(item)}>
             {item.label}

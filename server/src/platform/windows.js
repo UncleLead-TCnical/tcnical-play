@@ -17,7 +17,7 @@
  * restores them at teardown. Older agents ignore the field.
  */
 import { unavailable } from '../lib/errors.js';
-import { CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
+import { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
 
 export class WindowsHostPlatform {
   constructor({ config }) {
@@ -41,6 +41,19 @@ export class WindowsHostPlatform {
 
   supportsTabletMode(health) {
     return this.capabilities(health).includes(CAP_TABLET_MODE);
+  }
+
+  /**
+   * Co-op needs agent 1.3 (single-client unpair) and Sunshine "Maximum Connected
+   * Clients" (channels) of 2+, which the agent reads from sunshine.conf. Sunshine has
+   * no per-client input permissions, so view-only is available only on a host that
+   * reports CAP_CLIENT_PERMISSIONS (none today).
+   */
+  coopStatus(health) {
+    const caps = this.capabilities(health);
+    const maxClients = Math.max(1, Number(health?.sunshine?.maxClients ?? 1) || 1);
+    if (!caps.includes(CAP_COOP)) return { supported: false, reason: 'AGENT_TOO_OLD', maxClients, viewOnly: false };
+    return { supported: true, reason: null, maxClients, viewOnly: caps.includes(CAP_CLIENT_PERMISSIONS) };
   }
 
   /**

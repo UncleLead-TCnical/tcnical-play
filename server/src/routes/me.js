@@ -30,6 +30,8 @@ export default async function meRoutes(app, { config, services, registry }) {
         // VPN (docs/VPN_PROFILES.md). persistentProfiles: one .conf per user, set up once.
         // fullTunnel: the file the user imports routes all traffic, so a tunnel left on
         // after a session (peer deleted) blocks their internet until switched off.
+        // Co-op / shared sessions (docs/COOP.md).
+        coop: { enabled: config.COOP_ENABLED, maxParticipants: config.COOP_MAX_PARTICIPANTS },
         vpn: {
           persistentProfiles: config.WG_PERSISTENT_PROFILES,
           fullTunnel: config.WG_PERSISTENT_PROFILES ? false : config.derived.wgSessionFullTunnel,
