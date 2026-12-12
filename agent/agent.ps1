@@ -21,6 +21,8 @@
         POST /session/teardown    { sessionId, username }
         POST /sunshine/pair       { sessionId, pin, clientName }
         POST /sunshine/unpair     { sessionId, mode, clientUuid, clientName }
+                                  mode: session-client (also sweeps stale tcnical-* clients),
+                                  all, or client (agent 1.3: exactly that client, for co-op)
         POST /sunshine/close-app  { sessionId }
         POST /power/shutdown      { delaySeconds, message }
         POST /power/restart       { delaySeconds, message }
@@ -70,7 +72,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.2.1'
+$AgentVersion = '1.3.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -605,6 +607,7 @@ function Initialize-TcnConfig {
     $script:SunshinePassword = Unprotect-TcnSecret ([string](Get-TcnSetting $cfg 'sunshine.password' ''))
     $script:SunshineService = [string](Get-TcnSetting $cfg 'sunshine.serviceName' 'SunshineService')
     $script:SunshineExe = [string](Get-TcnSetting $cfg 'sunshine.exePath' '')
+    $script:SunshineConfigPath = [string](Get-TcnSetting $cfg 'sunshine.configPath' '')
     $script:ClientPrefix = [string](Get-TcnSetting $cfg 'sunshine.clientNamePrefix' 'tcnical-')
     $script:RemoveStaleClients = [bool](Get-TcnSetting $cfg 'sunshine.removeStaleClients' $true)
     [TcnNative.Tls]::PinnedSha256 = [string](Get-TcnSetting $cfg 'sunshine.certSha256' '')
@@ -1473,6 +1476,29 @@ function Get-TcnSunshineClients {
     return $out
 }
 
+# Sunshine "channels" = Maximum Connected Clients (default 1). Co-op needs 2+.
+# Read from sunshine.conf next to sunshine.exe (or sunshine.configPath).
+$script:SunshineMaxClientsCache = @{ Value = 1; At = [datetime]::MinValue }
+function Get-TcnSunshineMaxClients {
+    param([string]$Exe)
+    if (((Get-Date) - $script:SunshineMaxClientsCache.At).TotalMinutes -lt 5) { return $script:SunshineMaxClientsCache.Value }
+    $value = 1
+    try {
+        $conf = $script:SunshineConfigPath
+        if (-not $conf -and $Exe) { $conf = Join-Path (Split-Path -Parent $Exe) 'config\sunshine.conf' }
+        if ($conf -and (Test-Path -LiteralPath $conf)) {
+            foreach ($line in [IO.File]::ReadAllLines($conf)) {
+                if ($line -match '^\s*channels\s*=\s*(\d+)\s*$') { $value = [int]$Matches[1] }
+            }
+        }
+    } catch {
+        Write-TcnLog 'warn' ('Could not read Sunshine channels: ' + $_.Exception.Message)
+    }
+    if ($value -lt 1) { $value = 1 }
+    $script:SunshineMaxClientsCache = @{ Value = $value; At = (Get-Date) }
+    return $value
+}
+
 function Get-TcnSunshineStatus {
     $proc = Get-Process -Name 'sunshine' -ErrorAction SilentlyContinue | Select-Object -First 1
     # The service wrapper can be "Running" while sunshine.exe crash-loops, so the
@@ -1488,8 +1514,9 @@ function Get-TcnSunshineStatus {
             $version = if ($info.ProductVersion) { $info.ProductVersion.Trim() } else { $info.FileVersion }
         }
         $script:SunshineVersionCache = @{ Value = $version; At = (Get-Date) }
+        $script:SunshineExeResolved = $exe
     }
-    return @{ running = [bool]$running; version = $script:SunshineVersionCache.Value }
+    return @{ running = [bool]$running; version = $script:SunshineVersionCache.Value; maxClients = (Get-TcnSunshineMaxClients -Exe $script:SunshineExeResolved) }
 }
 
 function Assert-TcnClientName {
@@ -1573,10 +1600,13 @@ function Invoke-TcnSunshineUnpair {
     param($Body)
     $mode = [string](Get-TcnField $Body 'mode')
     if (-not $mode) { $mode = 'session-client' }
-    if (@('session-client', 'all') -notcontains $mode) { throw (New-TcnError 400 'INVALID_MODE' 'mode must be "session-client" or "all".') }
+    if (@('session-client', 'all', 'client') -notcontains $mode) { throw (New-TcnError 400 'INVALID_MODE' 'mode must be "session-client", "all" or "client".') }
     $clientUuid = [string](Get-TcnField $Body 'clientUuid')
     $clientName = [string](Get-TcnField $Body 'clientName')
     $sessionId = Get-TcnField $Body 'sessionId'
+    if ($mode -eq 'client' -and -not $clientUuid -and -not $clientName) {
+        throw (New-TcnError 400 'CLIENT_REQUIRED' 'mode "client" needs clientUuid or clientName.')
+    }
 
     $clients = @(Get-TcnSunshineClients)
     if ($mode -eq 'all') {
@@ -1592,7 +1622,8 @@ function Invoke-TcnSunshineUnpair {
     foreach ($c in $clients) {
         if (-not $c.uuid) { continue }
         $isSession = ($clientUuid -and $c.uuid -eq $clientUuid) -or ($clientName -and $c.name -eq $clientName)
-        $isStale = $script:RemoveStaleClients -and $script:ClientPrefix -and $c.name.StartsWith($script:ClientPrefix)
+        # mode "client" (co-op participant): never sweep others, the session owner may be streaming.
+        $isStale = ($mode -ne 'client') -and $script:RemoveStaleClients -and $script:ClientPrefix -and $c.name.StartsWith($script:ClientPrefix)
         if ($isSession -or $isStale) { $targets += $c }
     }
     $removed = 0
@@ -1601,7 +1632,7 @@ function Invoke-TcnSunshineUnpair {
         if (Test-TcnSunshineStatusFalse $r) { throw (New-TcnError 502 'SUNSHINE_ERROR' ("Sunshine refused to unpair client '{0}'." -f $t.name)) }
         $removed++
     }
-    Write-TcnLog 'info' ("Unpaired {0} Sunshine client(s) for session {1}." -f $removed, $sessionId)
+    Write-TcnLog 'info' ("Unpaired {0} Sunshine client(s) for session {1} (mode {2})." -f $removed, $sessionId, $mode)
     return [ordered]@{ ok = $true; removed = $removed }
 }
 
@@ -1693,11 +1724,11 @@ function Invoke-TcnHealth {
         hostname        = $env:COMPUTERNAME
         version         = $AgentVersion
         uptimeSeconds   = [long][Math]::Floor(((Get-Date) - $script:BootTime).TotalSeconds)
-        sunshine        = [ordered]@{ running = $sun.running; version = $sun.version }
+        sunshine        = [ordered]@{ running = $sun.running; version = $sun.version; maxClients = $sun.maxClients }
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
-        capabilities    = @('input-profile', 'tablet-mode')
+        capabilities    = @('input-profile', 'tablet-mode', 'coop')
     }
 }
 

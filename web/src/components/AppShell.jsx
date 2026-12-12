@@ -8,6 +8,7 @@ import { useSessions } from '../SessionContext.jsx';
 import QuickActionBar from './QuickActionBar.jsx';
 import DisplaySettings from './DisplaySettings.jsx';
 import { VpnOffBanner, VpnSettings } from './Vpn.jsx';
+import { CoopBanner } from './Coop.jsx';
 import { Avatar, Button, Link, Modal, Pill } from './ui.jsx';
 import Icon from './Icon.jsx';
 import { BrandMark, BrandName } from '../views/AuthScreens.jsx';
@@ -290,6 +291,7 @@ export default function AppShell({ children }) {
       <main className="page">
         <SessionBanner />
         <VpnOffBanner />
+        <CoopBanner />
         {children}
       </main>
       <QuickActionBar onOpenSettings={() => setDisplayOpen(true)} />

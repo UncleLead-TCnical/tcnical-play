@@ -35,6 +35,7 @@ export class VpnProfileService {
     Object.assign(this, { db, config, audit, notifier, opnsense, pcs, logger, now });
     this.mutex = new KeyedMutex();
     this.sessions = null;
+    this.coop = null;
     this.handshakeCache = { at: 0, data: null };
   }
 
@@ -227,6 +228,8 @@ export class VpnProfileService {
         await this.sessions.end(s.id, { reason: 'admin_revoke', actor }).catch((err) => this.logger?.warn?.({ err: err.message, sessionId: s.id }, 'ending session for VPN revocation failed'));
       }
     }
+    // Co-op participations ride on this profile too.
+    if (this.coop) await this.coop.endForUser(first.user_id, 'vpn_revoked').catch(() => undefined);
     return this.mutex.run(`vpn:${profileId}`, () => this.#revokeNetwork(profileId));
   }
 

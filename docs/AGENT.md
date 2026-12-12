@@ -155,6 +155,12 @@ self-signed certificate is accepted only on loopback, or pinned with
   else by name) and, with `removeStaleClients`, any other leftover
   `tcnical-*` client. `all` calls `/api/clients/unpair-all`. Your own
   non-`tcnical-` Moonlight clients are kept in `session-client` mode.
+  `client` (agent 1.3, co-op) removes only the named client and never
+  sweeps, because the session owner is still streaming.
+- `/health` reports `sunshine.maxClients`, read from `channels` in
+  `sunshine.conf` next to `sunshine.exe` (or the `sunshine.configPath`
+  setting), default 1, re-read every 5 minutes. Co-op needs 2 or more
+  ([COOP.md](COOP.md)).
 - `/sunshine/close-app`: `POST /api/apps/close`.
 - Sunshine unreachable or wrong credentials: HTTP 502 (`SUNSHINE_UNREACHABLE`,
   `SUNSHINE_AUTH_FAILED`), so the portal falls back to calling Sunshine

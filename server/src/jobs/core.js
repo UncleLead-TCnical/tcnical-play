@@ -40,6 +40,7 @@ export function registerCoreJobs(scheduler, { config, db, logger, services }) {
     run: async () => {
       await sessions.retryDue();
       await services.vpnProfiles?.retryDue();
+      await services.coop?.retryDue();
     },
   });
 

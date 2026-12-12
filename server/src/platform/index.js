@@ -25,7 +25,7 @@ import { WindowsHostPlatform } from './windows.js';
 import { LinuxHostPlatform } from './linux.js';
 import { INPUT_PROFILES } from './constants.js';
 
-export { CAP_INPUT_PROFILE, CAP_TABLET_MODE, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
+export { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
 
 /** One platform instance per OS, sharing the loaded config. */
 export function createPlatforms(config) {
@@ -41,6 +41,21 @@ export function hostPlatformFor(platforms, pc) {
 }
 
 /** Normalizes the client profile sent by the web app; anything else -> null (not reported). */
+/**
+ * Co-op readiness of a PC from its last heartbeat:
+ * { supported, reason, maxClients, viewOnly } (see platform coopStatus()).
+ */
+export function coopHostStatus(platforms, pc) {
+  if (!pc) return { supported: false, reason: 'HOST_UNSUPPORTED', maxClients: 1, viewOnly: false };
+  let health = null;
+  try {
+    health = pc.last_heartbeat ? JSON.parse(pc.last_heartbeat) : null;
+  } catch {
+    health = null;
+  }
+  return hostPlatformFor(platforms, pc).coopStatus(health);
+}
+
 export function normalizeInputProfile(value) {
   return INPUT_PROFILES.includes(value) ? value : null;
 }

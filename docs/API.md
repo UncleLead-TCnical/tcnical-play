@@ -28,7 +28,7 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | Method | Path | Body / query | Result |
 |--------|------|--------------|--------|
 | GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
-| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers }, vpn: { persistentProfiles, fullTunnel } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
+| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers }, vpn: { persistentProfiles, fullTunnel }, coop: { enabled, maxParticipants } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
 | PUT | `/api/me/preferences` | `{ uiProfile?: "auto"\|"standard"\|"tablet", forceTabletMode?: boolean }` (at least one) | `{ user }`: account-wide tablet & handheld preference (a device-local choice in the browser still wins); `forceTabletMode` asks the gaming PC to force Windows tablet mode for the user's next sessions (only acted on when `app.tabletHandheld.hostTabletMode` is true) |
 | PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` once (`<name>`, `<name>2`, ...; must match `^[a-z][a-z0-9]{0,19}$`, the agent's rule) |
 | GET | `/api/me/vpn` | – | `{ enabled, profile }`: the caller's persistent WireGuard profile (`WG_PERSISTENT_PROFILES=true`, [VPN_PROFILES.md](VPN_PROFILES.md)); `profile: { id, status: provisioning\|active\|revoking\|revoked, peerIp, allowedIps, createdAt, activatedAt, lastDownloadedAt, revokedAt, revokeReason, lastHandshakeAt }` or `null` |
@@ -39,8 +39,8 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | GET | `/api/notifications?unread=1` | – | `{ notifications }` |
 | POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
 | GET | `/api/plugins/manifest` | – | `{ plugins: [{ id, name, apiBase, adminTabs, fleetCardActions, sessionPanels, userMenuItems }] }` |
-| GET | `/api/events` | – | SSE: `hello`, `notification`, `pc_status`, `fleet`, `bookings`, `session`, `session_progress`, `plugins`; admins also `audit`, `session_admin` |
-| GET | `/api/pcs` | – | fleet: `{ id, slug, name, specs, ipAddress, status, powerState, currentSession, nextBooking, nextAvailableAt, … }` |
+| GET | `/api/events` | – | SSE: `hello`, `notification`, `pc_status`, `fleet`, `bookings`, `session`, `session_progress`, `plugins`, `coop` (participant DTO, to the guest and the owner); admins also `audit`, `session_admin` |
+| GET | `/api/pcs` | – | fleet: `{ id, slug, name, specs, ipAddress, status, powerState, currentSession, nextBooking, nextAvailableAt, coopReady, … }`; `coopReady`: a running session here can take co-op guests |
 | GET | `/api/pcs/:id` | – | one PC |
 | GET | `/api/bookings` | `from, to, pcId?, mine=1?, include=all?` (≤ 62 days) | `{ from, to, bookings }` (others' bookings show only the player name) |
 | POST | `/api/bookings` | `{ pcId, startsAt, endsAt, note? }` | `201 { booking }`; `409 BOOKING_OVERLAP / USER_BUSY / TOO_MANY_BOOKINGS / QUOTA_DAILY / QUOTA_WEEKLY`, `400 UNALIGNED / TOO_SHORT / TOO_LONG / IN_PAST / TOO_FAR` |
@@ -53,6 +53,17 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
 | POST | `/api/sessions/:id/pair` | `{ pin: "1234" }` | forwards the Moonlight PIN to Sunshine; `400 PIN_REJECTED`, max 5 attempts |
 | POST | `/api/sessions/:id/disconnect` | – | ends the session and revokes access; returns the session (`ended`, or `ending` while a retry is pending) |
+
+| GET | `/api/coop` | – | `{ enabled, items }`: the caller's invitations, requests and participations ([COOP.md](COOP.md)); item: `{ id, sessionId, origin: invite\|request, purpose: gaming\|work, scope, message, status: pending\|approved\|revoking\|ended, endReason, owner: { id, name }, guest: { id, name }, pc: { id, name, ipAddress (guest, approved only) }, sessionEndsAt, peerIp (guest only), paired }` |
+| GET | `/api/coop/:id` | – | `{ participant }` (guest, owner or admin) |
+| POST | `/api/coop/:id/accept` | – | invited user accepts / owner approves a request: `{ participant }` (`approved`); `403`, `409 COOP_NOT_PENDING / COOP_FULL / COOP_HOST_SINGLE_CLIENT / COOP_AGENT_TOO_OLD / SESSION_NOT_ACTIVE` |
+| POST | `/api/coop/:id/decline` | – | decline (other side) or cancel (own side) a pending one |
+| POST | `/api/coop/:id/revoke` | – | owner/admin removes a guest, or the guest leaves; firewall, states and the guest's Sunshine client go at once (`ended`, or `revoking` while a retry is pending) |
+| POST | `/api/coop/:id/pair` | `{ pin }` | guest pairs Moonlight from their own VPN address; max 5 attempts |
+| GET | `/api/sessions/:id/coop` | – | owner/admin: `{ available, reason, capacity, viewOnly, maxParticipants, participants }` |
+| GET | `/api/sessions/:id/coop/candidates` | – | owner: `{ users: [{ id, name }] }` (display names only) |
+| POST | `/api/sessions/:id/coop/invites` | `{ userId, purpose?, scope? }` | owner: `201 { participant }`; `409 COOP_ALREADY_OPEN / COOP_SCOPE_UNSUPPORTED` |
+| POST | `/api/sessions/:id/coop/requests` | `{ purpose?, scope?, message? (≤ 200) }` | `201 { participant }`; `400 SELF_REQUEST` |
 
 Session errors: `409 VPN_BUSY / VPN_REVOKING / NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / PC_BOOKED_SOON / QUOTA_EXHAUSTED`, `503 POOL_EXHAUSTED`.
 
@@ -123,11 +134,11 @@ otherwise `AGENT_SHARED_SECRET`.
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"`, `"tablet-mode"` (agent 1.2+) |
+| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version, maxClients }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"`, `"tablet-mode"` (agent 1.2+), `"coop"` (agent 1.3+); `maxClients` = Sunshine `channels` (default 1) |
 | POST | `/session/prepare` | `{ sessionId, username, displayName, inputProfile?, tabletMode? }` | `{ ok, username, created, inputProfile, tabletMode }`: `New-LocalUser -FullName displayName`, member of `Users`. `inputProfile` (optional, agent 1.1+, sent only with `HOST_TOUCH_HELPERS=true`): `"tablet"` turns on the touch keyboard helpers for the player, `"standard"` removes them; the response echoes `{ requested, applied, deferred, error }` and never fails the prepare. `tabletMode: true` (optional, agent 1.2+, same switch) forces Windows tablet mode for the session; the response has `{ requested, os, build, applied, deferred, slateMode: { changed, value, error }, warnings[], error }` and never fails the prepare (AGENT.md) |
 | POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff, tabletModeReset }`; `tabletModeReset` (agent 1.2+) says whether forced tablet mode was undone |
 | POST | `/sunshine/pair` | `{ sessionId, pin, clientName, peerAddress, pairingId }` | `{ ok, clientUuid }`. `peerAddress` (agent 1.1.1+) is the session's WireGuard address: on Sunshine 2026.x the PIN goes to the pending Moonlight request from that address (`GET /api/pin`, posted with its `pairing_id`); `pairingId` (optional) picks one explicitly. Errors: HTTP 400 `PIN_REJECTED` (wrong/expired PIN), 409 `NO_PENDING_PAIRING`, `PAIRING_NOT_FOUND`, `MULTIPLE_PENDING_PAIRINGS`, `PAIRING_TIMEOUT` (Sunshine took the PIN but Moonlight did not finish the handshake within 30 s) |
-| POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all", clientUuid, clientName }` | `{ ok, removed }` |
+| POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all"\|"client", clientUuid, clientName }` (`client`, agent 1.3: only that client, no stale sweep; needs uuid or name) | `{ ok, removed }` |
 | POST | `/sunshine/close-app` | `{ sessionId }` | `{ ok }` |
 | POST | `/power/shutdown` | `{ delaySeconds, message }` | `{ ok, scheduledAt }` graceful `Stop-Computer` after a visible notice |
 | POST | `/power/restart` | `{ delaySeconds, message }` | `{ ok, scheduledAt }` |

@@ -7,6 +7,10 @@ export const CAP_INPUT_PROFILE = 'input-profile';
 
 /** Capability a Windows agent (1.2+) reports when it can force tablet mode. */
 export const CAP_TABLET_MODE = 'tablet-mode';
+/** Agent 1.3: reports sunshine.maxClients and unpairs a single client (co-op). */
+export const CAP_COOP = 'coop';
+/** A host whose Sunshine can restrict a client's input (view-only co-op). No agent reports it yet. */
+export const CAP_CLIENT_PERMISSIONS = 'sunshine-client-permissions';
 
 /** Capabilities from a stored or live health payload. */
 export function reportedCapabilities(health) {

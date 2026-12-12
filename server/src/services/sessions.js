@@ -66,6 +66,8 @@ export function toSessionSnapshot(s) {
 export class SessionService {
   constructor({ db, config, logger, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles = null, platforms, now = () => Date.now() }) {
     Object.assign(this, { db, config, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles, now });
+    /** Co-op guests (services/coop.js), set in app.js; ended before the owner's access goes. */
+    this.coop = null;
     /** Host OS layer (server/src/platform): Windows today, Linux stub. */
     this.platforms = platforms ?? createPlatforms(config);
     this.logger = logger?.child ? logger.child({ component: 'sessions' }) : logger;
@@ -537,6 +539,8 @@ export class SessionService {
       }
     };
 
+    // 0. co-op: end invites/requests and remove every guest first (alias, states, their Sunshine client).
+    if (this.coop) await this.coop.endAllForSession(id);
     // a. firewall
     const firewall = await step('firewall', 'firewall_revoked_at', Boolean(s.wg_peer_ip && pc), async () => {
       await this.opnsense.aliasDelete(pc.firewall_alias, s.wg_peer_ip);
@@ -786,7 +790,8 @@ export class SessionService {
         this.db
           .prepare(`SELECT wg_peer_ip FROM sessions WHERE pc_id = ? AND status IN ('provisioning','active') AND wg_peer_ip IS NOT NULL`)
           .all(pc.id)
-          .map((r) => r.wg_peer_ip),
+          .map((r) => r.wg_peer_ip)
+          .concat(this.coop?.allowedIpsForPc(pc.id) ?? []),
       );
       for (const ip of entries) {
         if (allowed.has(ip)) continue;
