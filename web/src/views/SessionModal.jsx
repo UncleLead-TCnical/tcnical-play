@@ -16,6 +16,7 @@ import { useEvent, useNow } from '../lib/hooks.js';
 import { END_REASONS, PROVISION_STEPS, sessionStatus } from '../lib/status.js';
 import { formatClock, formatTime } from '../lib/time.js';
 import { useVpnDevice, VpnToggle } from '../components/Vpn.jsx';
+import { useUiProfile } from '../UiProfileContext.jsx';
 import { runVpnToggle, vpnToggle } from '../lib/vpnClient.js';
 
 export function qrDataUrl(svg) {
@@ -127,6 +128,8 @@ function Provisioning({ session, step }) {
 
 function ActiveSession({ session, onChange, onEnded }) {
   const vpnDevice = useVpnDevice();
+  const ui = useUiProfile();
+  const tablet = session.inputProfile === 'tablet' || ui.profile === 'tablet';
   const { noteEnded } = useSessions();
   const app = useApp();
   const { api, user, tz } = app;
@@ -319,6 +322,12 @@ function ActiveSession({ session, onChange, onEnded }) {
           ) : (
             <Alert kind="success">Moonlight is paired with this PC for this session.</Alert>
           )}
+          {tablet ? (
+            <Alert kind="info" title="Typing on a tablet">
+              In Moonlight, tap the screen with <strong>three fingers</strong> to open your keyboard. On the gaming PC you can also tap the keyboard icon at the
+              right end of the Windows taskbar.
+            </Alert>
+          ) : null}
         </div>
       </div>
 
