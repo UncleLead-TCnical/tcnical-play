@@ -1075,6 +1075,16 @@ table.table {
     linear-gradient(135deg, rgba(34, 211, 238, 0.08), rgba(139, 92, 246, 0.12)),
     var(--card);
 }
+.session-banner + .session-banner {
+  margin-top: 10px;
+}
+.session-banner.warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: var(--amber-bg), var(--card);
+}
+.session-banner.warn > svg:first-child {
+  color: var(--amber);
+}
 
 /* ---- Calendar ------------------------------------------------------------ */
 

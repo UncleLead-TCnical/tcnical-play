@@ -28,9 +28,14 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | Method | Path | Body / query | Result |
 |--------|------|--------------|--------|
 | GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
-| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
+| GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers }, vpn: { persistentProfiles, fullTunnel } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
 | PUT | `/api/me/preferences` | `{ uiProfile?: "auto"\|"standard"\|"tablet", forceTabletMode?: boolean }` (at least one) | `{ user }`: account-wide tablet & handheld preference (a device-local choice in the browser still wins); `forceTabletMode` asks the gaming PC to force Windows tablet mode for the user's next sessions (only acted on when `app.tabletHandheld.hostTabletMode` is true) |
 | PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` once (`<name>`, `<name>2`, ...; must match `^[a-z][a-z0-9]{0,19}$`, the agent's rule) |
+| GET | `/api/me/vpn` | – | `{ enabled, profile }`: the caller's persistent WireGuard profile (`WG_PERSISTENT_PROFILES=true`, [VPN_PROFILES.md](VPN_PROFILES.md)); `profile: { id, status: provisioning\|active\|revoking\|revoked, peerIp, allowedIps, createdAt, activatedAt, lastDownloadedAt, revokedAt, revokeReason, lastHandshakeAt }` or `null` |
+| POST | `/api/me/vpn` | – | one-time setup, idempotent: `{ profile }`; `404 VPN_PROFILES_DISABLED`, `409 VPN_REVOKING`, `503 POOL_EXHAUSTED` |
+| GET | `/api/me/vpn/config` | – | `{ fileName, config, qrSvg, peerIp, allowedIps }` (`no-store`); `409 VPN_NOT_SET_UP` |
+| GET | `/api/me/vpn/config/download` | – | `<username>vpn.conf` attachment |
+| POST | `/api/me/vpn/reset` | – | revoke + new keys: `{ profile }`; `409 VPN_IN_USE` during a session |
 | GET | `/api/notifications?unread=1` | – | `{ notifications }` |
 | POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
 | GET | `/api/plugins/manifest` | – | `{ plugins: [{ id, name, apiBase, adminTabs, fleetCardActions, sessionPanels, userMenuItems }] }` |
@@ -43,20 +48,21 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | GET | `/api/sessions/current` | – | `{ sessions }` live sessions of the caller |
 | POST | `/api/sessions` | `{ bookingId, clientProfile?, forceTabletMode? }` | `202 { session }` status `provisioning`; progress via SSE |
 | POST | `/api/sessions/connect-now` | `{ pcId, minutes, clientProfile?, forceTabletMode? }` | `202 { booking, session }` instant booking + session. `clientProfile` (`standard`\|`tablet`) is recorded as `session.inputProfile`; `forceTabletMode` overrides the account preference for this session and is recorded as `session.forceTabletMode` (always `false` unless `HOST_TOUCH_HELPERS=true`) |
-| GET | `/api/sessions/:id` | – | `{ session: { status, endsAt, secondsLeft, peerIp, pc, configAvailable, sunshinePaired, windowsUsername, … } }` |
+| GET | `/api/sessions/:id` | – | `{ session: { status, endsAt, secondsLeft, peerIp, pc, configAvailable, vpnProfile, sunshinePaired, windowsUsername, … } }`; `vpnProfile: true` = the session runs over the user's persistent profile (its config endpoints return that profile's file) |
 | GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
 | POST | `/api/sessions/:id/pair` | `{ pin: "1234" }` | forwards the Moonlight PIN to Sunshine; `400 PIN_REJECTED`, max 5 attempts |
 | POST | `/api/sessions/:id/disconnect` | – | ends the session and revokes access; returns the session (`ended`, or `ending` while a retry is pending) |
 
-Session errors: `409 NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / PC_BOOKED_SOON / QUOTA_EXHAUSTED`, `503 POOL_EXHAUSTED`.
+Session errors: `409 VPN_BUSY / VPN_REVOKING / NEEDS_DISPLAY_NAME / TOO_EARLY / BOOKING_OVER / PC_BUSY / PC_BOOKED_SOON / QUOTA_EXHAUSTED`, `503 POOL_EXHAUSTED`.
 
 ## Admin API (`/api/admin`)
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/overview` | KPIs (`activeSessions`, `onlinePcs`, `totalPcs`, `weeklyPlaytimeSeconds`, `pendingUsers`, `upcomingBookings`, `revocationsPending`, `sseConnections`) + fleet |
-| GET | `/users?status=` | users |
+| GET | `/users?status=` | users, each with `vpn: { status, peerIp, revokedAt }` or `null` |
+| POST | `/users/:id/vpn/revoke` | server-side revocation of the user's persistent VPN profile: ends live sessions on it, removes the peer, wipes keys → `{ profile }` (`status: revoking` while a retry is pending) |
 | PATCH | `/users/:id` | `{ status?: pending\|approved\|disabled, role?: admin\|member }` (disabling signs the user out) |
 | POST | `/users/:id/sign-out` | end all of a user's logins |
 | GET/POST | `/allowlist` | list / add `{ email, role, note }`; list rows carry `source`: `admin` (table) or `env` (`ALLOWLIST_EMAILS`, read-only) |

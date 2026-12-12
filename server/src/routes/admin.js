@@ -66,7 +66,17 @@ export default async function adminRoutes(app, { config, db, services, registry,
   });
 
   // ---- Users & allowlist ------------------------------------------------------------
-  app.get('/users', async (request) => ({ users: users.list({ status: request.query?.status }) }));
+  app.get('/users', async (request) => ({
+    users: users.list({ status: request.query?.status }).map((u) => ({ ...u, vpn: services.vpnProfiles?.summaryFor(u.id) ?? null })),
+  }));
+
+  // Server-side VPN revocation: ends live sessions, removes the peer, wipes the keys.
+  app.post('/users/:id/vpn/revoke', async (request) => {
+    const { id: uid } = parse(z.object({ id }), request.params);
+    users.getOrThrow(uid);
+    const p = await services.vpnProfiles.revokeForUser(uid, { reason: 'admin', actor: request.user });
+    return { profile: p ? services.vpnProfiles.toDto(p) : null };
+  });
 
   app.patch('/users/:id', async (request) => {
     const { id: userId } = parse(z.object({ id }), request.params);

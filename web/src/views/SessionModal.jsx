@@ -15,6 +15,8 @@ import Icon from '../components/Icon.jsx';
 import { useEvent, useNow } from '../lib/hooks.js';
 import { END_REASONS, PROVISION_STEPS, sessionStatus } from '../lib/status.js';
 import { formatClock, formatTime } from '../lib/time.js';
+import { useVpnDevice, VpnToggle } from '../components/Vpn.jsx';
+import { runVpnToggle, vpnToggle } from '../lib/vpnClient.js';
 
 export function qrDataUrl(svg) {
   return svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null;
@@ -124,6 +126,8 @@ function Provisioning({ session, step }) {
 }
 
 function ActiveSession({ session, onChange, onEnded }) {
+  const vpnDevice = useVpnDevice();
+  const { noteEnded } = useSessions();
   const app = useApp();
   const { api, user, tz } = app;
   const toast = useToast();
@@ -174,6 +178,11 @@ function ActiveSession({ session, onChange, onEnded }) {
     setEnding(true);
     try {
       const res = await api.post(`/api/sessions/${session.id}/disconnect`);
+      // Switch the tunnel off where the device lets a website do it (iOS Shortcuts);
+      // the banner keeps a one-tap button and instructions either way.
+      const off = vpnToggle(vpnDevice.platform, 'off', vpnDevice.prefs);
+      const autoAttempted = off.mode === 'automatic' && runVpnToggle(off);
+      noteEnded({ ...session, ...res.session }, { autoAttempted });
       onEnded(res.session);
       setConfirmEnd(false);
     } catch (err) {
@@ -257,7 +266,21 @@ function ActiveSession({ session, onChange, onEnded }) {
             <li data-state={session.sunshinePaired ? 'done' : 'active'}>
               <span className="step-icon">{session.sunshinePaired ? <Icon name="check" size={14} /> : 1}</span>
               <span className="step-label">
-                Open the <strong>WireGuard</strong> app, add a tunnel from the QR code (phone, tablet) or the downloaded file (PC, Mac), and switch it on.
+                {session.vpnProfile ? (
+                  <>
+                    Switch on your <strong>tcnical</strong> tunnel in the <strong>WireGuard</strong> app. It is the same profile every session: import the QR code or
+                    file only if this device does not have it yet.
+                  </>
+                ) : (
+                  <>
+                    Open the <strong>WireGuard</strong> app, add a tunnel from the QR code (phone, tablet) or the downloaded file (PC, Mac), and switch it on.
+                  </>
+                )}
+                {!session.sunshinePaired ? (
+                  <span style={{ display: 'block', marginTop: 6 }}>
+                    <VpnToggle direction="on" platform={vpnDevice.platform} prefs={vpnDevice.prefs} variant="" compact />
+                  </span>
+                ) : null}
               </span>
             </li>
             <li data-state={session.sunshinePaired ? 'done' : 'active'}>

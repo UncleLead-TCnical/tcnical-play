@@ -161,6 +161,14 @@ export const configSchema = z.object({
   WG_CLIENT_MTU: int(1420, 1280, 1500),
   WG_PERSISTENT_KEEPALIVE: int(25, 0, 3600),
   WG_USE_PRESHARED_KEY: bool(true),
+  // Persistent per-user profiles (docs/VPN_PROFILES.md): the .conf is imported once and
+  // only revoked server-side; sessions just open/close the PC's firewall alias.
+  WG_PERSISTENT_PROFILES: bool(false),
+  // AllowedIPs of persistent profiles. Empty = WG_SUBNET. Never 0.0.0.0/0 or ::/0, so a
+  // tunnel left on (or revoked) never captures the device's internet.
+  WG_PROFILE_ALLOWED_IPS: csv.refine((list) => list.every(isAllowedIpsCidr), {
+    message: 'Each entry must be an IPv4 or IPv6 CIDR, e.g. 10.10.50.0/24',
+  }),
   PC_IP_RANGE_START: ipv4.default('10.10.50.10'),
   PC_IP_RANGE_END: ipv4.default('10.10.50.99'),
 
@@ -278,6 +286,11 @@ export function validateNetworkLayout(c) {
   }
   if (c.WG_GATEWAY === c.WG_TUNNEL_ADDRESS) {
     problems.push('WG_TUNNEL_ADDRESS must differ from WG_GATEWAY (OPNsense cannot hold the same address on two interfaces)');
+  }
+  for (const cidr of c.WG_PROFILE_ALLOWED_IPS ?? []) {
+    if (/^(0\.0\.0\.0|::)\/0$/.test(cidr.trim())) {
+      problems.push(`WG_PROFILE_ALLOWED_IPS must not contain ${cidr}: a persistent tunnel left on would capture all internet traffic`);
+    }
   }
   if (cidrContains(c.WG_SUBNET, c.BACKEND_SERVER_IP)) {
     problems.push(
@@ -399,6 +412,11 @@ export function loadConfig({ env, envFile, allowPlaceholders } = {}) {
     subnetBroadcast: parseCidr(c.WG_SUBNET).broadcastIp,
     wgEndpoint: `${c.WG_ENDPOINT_HOST}:${c.WG_LISTEN_PORT}`,
     wgClientDns: resolveClientDns(c),
+    wgProfileAllowedIps: c.WG_PROFILE_ALLOWED_IPS?.length ? [...c.WG_PROFILE_ALLOWED_IPS] : [c.WG_SUBNET],
+    // Per-session files route everything through the tunnel (WG_TUNNEL_MODE=full or an explicit /0).
+    wgSessionFullTunnel: c.WG_CLIENT_ALLOWED_IPS?.length
+      ? c.WG_CLIENT_ALLOWED_IPS.some((x) => /^(0\.0\.0\.0|::)\/0$/.test(x.trim()))
+      : c.WG_TUNNEL_MODE === 'full',
     adminEmails: c.BOOTSTRAP_ADMIN_EMAILS.map((e) => e.toLowerCase()),
     allowlistEmails: c.ALLOWLIST_EMAILS.map((e) => e.toLowerCase()),
     isProduction: c.NODE_ENV === 'production',

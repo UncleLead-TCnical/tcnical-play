@@ -73,6 +73,37 @@ export function buildClientConfig({ privateKey, address, pcIp, presharedKey, con
   return `${lines.filter((l) => l !== null).join('\n')}\n`;
 }
 
+/** Persistent profile file name: "<username>vpn.conf" (e.g. "uncleleadvpn.conf"). */
+export function profileFileName(username) {
+  return `${buildTunnelName({ username, sessionId: 'vpn' })}.conf`;
+}
+
+/**
+ * Persistent profile (WG_PERSISTENT_PROFILES=true): imported once, valid until
+ * revoked server-side. Split tunnel only (config.derived.wgProfileAllowedIps)
+ * and no DNS line, so leaving it switched on never affects normal internet;
+ * between sessions it reaches nothing (the PC aliases are empty).
+ */
+export function buildProfileConfig({ privateKey, address, presharedKey, config, meta = {} }) {
+  const lines = [
+    `# tcnical Play VPN profile${meta.displayName ? ` for ${meta.displayName}` : ''}`,
+    '# Import once. It stays valid until revoked on the website and only covers the',
+    '# gaming PCs, so your normal internet keeps working with the tunnel on or off.',
+    '[Interface]',
+    `PrivateKey = ${privateKey}`,
+    `Address = ${address}/32`,
+    `MTU = ${config.WG_CLIENT_MTU}`,
+    '',
+    '[Peer]',
+    `PublicKey = ${config.WG_SERVER_PUBLIC_KEY}`,
+    presharedKey ? `PresharedKey = ${presharedKey}` : null,
+    `AllowedIPs = ${config.derived.wgProfileAllowedIps.join(', ')}`,
+    `Endpoint = ${config.derived.wgEndpoint}`,
+    config.WG_PERSISTENT_KEEPALIVE > 0 ? `PersistentKeepalive = ${config.WG_PERSISTENT_KEEPALIVE}` : null,
+  ];
+  return `${lines.filter((l) => l !== null).join('\n')}\n`;
+}
+
 /** QR code as an SVG string (WireGuard mobile apps scan this). */
 export function configQrSvg(text) {
   return QRCode.toString(text, { type: 'svg', errorCorrectionLevel: 'M', margin: 1, color: { dark: '#090D16', light: '#FFFFFF' } });

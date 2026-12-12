@@ -34,13 +34,15 @@ import { UserService } from './services/users.js';
 import { PcService } from './services/pcs.js';
 import { BookingService } from './services/bookings.js';
 import { SessionService } from './services/sessions.js';
+import { VpnProfileService } from './services/vpnProfiles.js';
 import { registerCoreJobs } from './jobs/core.js';
 
 import healthRoutes from './routes/health.js';
 import meRoutes from './routes/me.js';
 import pcRoutes from './routes/pcs.js';
 import bookingRoutes from './routes/bookings.js';
-import sessionRoutes from './routes/sessions.js';
+import sessionRoutes from './routes/sessions.js';
+import vpnRoutes from './routes/vpn.js';
 import adminRoutes from './routes/admin.js';
 import { builtInPlugins } from './plugins/index.js';
 
@@ -109,9 +111,12 @@ export async function buildApp({ config, db, logger, adapters = {}, plugins = bu
   const users = new UserService(deps);
   const pcs = new PcService(deps);
   const bookings = new BookingService({ ...deps, pcs, users });
-  const sessions = new SessionService({ ...deps, logger: log, pcs, users, bookings, opnsense, agent, sunshine });
+  const vpnProfiles = new VpnProfileService({ ...deps, logger: log, opnsense, pcs });
+  const sessions = new SessionService({ ...deps, logger: log, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles });
+  vpnProfiles.attachSessions(sessions);
+  users.vpnProfiles = vpnProfiles;
 
-  const services = { audit, notifier, notify: notifier, users, pcs, bookings, sessions, opnsense, agent, sunshine, sessionStore, google };
+  const services = { audit, notifier, notify: notifier, users, pcs, bookings, sessions, vpnProfiles, opnsense, agent, sunshine, sessionStore, google };
   for (const name of ['audit', 'notify', 'users', 'pcs', 'bookings', 'sessions', 'opnsense', 'agent', 'sunshine']) {
     registry.provideService(name, services[name]);
   }
@@ -183,6 +188,7 @@ export async function buildApp({ config, db, logger, adapters = {}, plugins = bu
       await pcRoutes(api, routeDeps);
       await bookingRoutes(api, routeDeps);
       await sessionRoutes(api, routeDeps);
+      await vpnRoutes(api, routeDeps);
       await api.register(async (admin) => adminRoutes(admin, routeDeps), { prefix: '/admin' });
       await registry.mountRoutes(api);
     },

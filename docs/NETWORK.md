@@ -117,6 +117,10 @@ Alex's laptop gets peer `10.10.50.105` for a session on PC `10.10.50.10`.
    "Private DNS" / browser DNS-over-HTTPS ignore the pushed DNS; NAT
    reflection covers them. The client file is named
    `<windows username><session id>.conf` (max 15 characters, no spaces).
+   With `WG_PERSISTENT_PROFILES=true` the user instead imports one
+   `<windows username>vpn.conf` once: a split tunnel (`WG_SUBNET`) without
+   DNS whose peer stays on OPNsense; sessions only open and close the alias
+   ([VPN_PROFILES.md](VPN_PROFILES.md)).
 2. OPNsense decrypts it on the WireGuard interface. The filter matches
    *source in alias `tcn_pc_pc10`, destination `10.10.50.10`, port in
    `TCN_STREAM_PORTS`* and passes it; the state is created.
