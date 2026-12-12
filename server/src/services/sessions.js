@@ -8,6 +8,8 @@
  *   1. wake the PC if needed (via the Power module's "power" service)
  *   2. generate X25519 keys + PSK (private key stored encrypted until the end)
  *   3. OPNsense: add peer 10.10.50.1xx/32 on the instance, reconfigure
+ *      (WG_PERSISTENT_PROFILES=true: steps 2-3 reuse the user's persistent
+ *      profile instead, see services/vpnProfiles.js; created on first use)
  *   4. OPNsense: add the /32 to the PC's alias  -> traffic allowed
  *   5. agent: prepare the Windows account (display name from first launch)
  *   6. mark active, fire onSessionStart
@@ -16,7 +18,8 @@
  *   network steps (must succeed before the IP is released):
  *     a. remove /32 from the PC alias        firewall_revoked_at
  *     b. kill pf states for the peer IP      states_killed_at (best effort)
- *     c. delete the peer + reconfigure       wg_revoked_at
+ *     c. delete the peer + reconfigure       wg_revoked_at (skipped for a
+ *        persistent profile: its peer stays until revoked server-side)
  *   host steps (need the PC online; retried until done, and forced before
  *   the next session on the same PC may start):
  *     d. Sunshine close app + unpair         sunshine_revoked_at
@@ -61,8 +64,8 @@ export function toSessionSnapshot(s) {
 }
 
 export class SessionService {
-  constructor({ db, config, logger, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, platforms, now = () => Date.now() }) {
-    Object.assign(this, { db, config, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, now });
+  constructor({ db, config, logger, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles = null, platforms, now = () => Date.now() }) {
+    Object.assign(this, { db, config, audit, notifier, registry, pcs, users, bookings, opnsense, agent, sunshine, vpnProfiles, now });
     /** Host OS layer (server/src/platform): Windows today, Linux stub. */
     this.platforms = platforms ?? createPlatforms(config);
     this.logger = logger?.child ? logger.child({ component: 'sessions' }) : logger;
@@ -107,7 +110,8 @@ export class SessionService {
       endReason: s.end_reason,
       peerIp: owner ? s.wg_peer_ip : null,
       configFileName: pc ? sessionConfigFileName(s, u, pc) : null,
-      configAvailable: Boolean(owner && s.status === 'active' && s.wg_private_key_enc),
+      configAvailable: Boolean(owner && s.status === 'active' && (s.wg_private_key_enc || s.vpn_profile_id)),
+      vpnProfile: Boolean(s.vpn_profile_id),
       configDownloadedAt: owner ? s.config_downloaded_at : null,
       sunshinePaired: Boolean(s.sunshine_paired_at),
       windowsUsername: owner ? s.windows_username ?? u?.windows_username ?? null : null,
@@ -202,21 +206,31 @@ export class SessionService {
     const sessionId = immediate(this.db, () => {
       const live = this.db.prepare(`SELECT id FROM sessions WHERE pc_id = ? AND status IN ('provisioning','active','ending')`).get(pc.id);
       if (live) throw conflict('PC_BUSY', `${pc.name} is still in use or being cleaned up. Try again in a minute.`);
-      const used = this.db
-        .prepare(`SELECT wg_peer_ip FROM sessions WHERE wg_peer_ip IS NOT NULL AND status IN ('provisioning','active','ending')`)
-        .all()
-        .map((r) => r.wg_peer_ip);
-      const ip = firstFreeIp(this.config.WG_PEER_POOL_START, this.config.WG_PEER_POOL_END, used);
+      // Persistent profile: the user's fixed address (reserved on first use).
+      const profile = this.vpnProfiles?.enabled ? this.vpnProfiles.reserve(owner.id) : null;
+      let ip = profile?.peer_ip ?? null;
+      // One live session per profile address (sessions_live_peer_ip): the previous one may still be closing.
+      if (profile && this.db.prepare(`SELECT 1 FROM sessions WHERE wg_peer_ip = ? AND status IN ('provisioning','active','ending')`).get(ip)) {
+        throw conflict('VPN_BUSY', 'Your previous session is still being closed. Try again in a minute.');
+      }
+      if (!ip) {
+        const used = this.db
+          .prepare(`SELECT wg_peer_ip FROM sessions WHERE wg_peer_ip IS NOT NULL AND status IN ('provisioning','active','ending')`)
+          .all()
+          .map((r) => r.wg_peer_ip)
+          .concat(this.vpnProfiles?.usedIps() ?? []);
+        ip = firstFreeIp(this.config.WG_PEER_POOL_START, this.config.WG_PEER_POOL_END, used);
+      }
       if (!ip) throw unavailable('POOL_EXHAUSTED', 'No VPN addresses are free right now.');
       const id = Number(
         this.db
           .prepare(
-            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, windows_username, input_profile, tablet_mode, created_at, updated_at)
-             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, vpn_profile_id, windows_username, input_profile, tablet_mode, created_at, updated_at)
+             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, owner.windows_username, inputProfile, tabletMode, now, now).lastInsertRowid,
+          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, profile?.id ?? null, owner.windows_username, inputProfile, tabletMode, now, now).lastInsertRowid,
       );
-      const peerName = `tcnical-s${id}-${pc.slug}`.slice(0, 64);
+      const peerName = profile ? null : `tcnical-s${id}-${pc.slug}`.slice(0, 64);
       this.db
         .prepare('UPDATE sessions SET wg_peer_name = ?, sunshine_client_name = ? WHERE id = ?')
         .run(peerName, `${this.config.SUNSHINE_CLIENT_NAME_PREFIX}s${id}`, id);
@@ -281,21 +295,28 @@ export class SessionService {
         step('woke', { pcId: pc.id });
       }
 
-      // 2. Keys.
-      const { privateKey, publicKey } = generateWireGuardKeyPair();
-      const psk = this.config.WG_USE_PRESHARED_KEY ? generatePresharedKey() : null;
-      this.#touch(sessionId, {
-        wg_public_key: publicKey,
-        wg_private_key_enc: encryptSecret(privateKey, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_private_key'),
-        wg_psk_enc: psk ? encryptSecret(psk, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_psk') : null,
-      });
+      // 2-3. Persistent profile: make sure its peer exists (first use), no per-session keys.
+      if (s.vpn_profile_id) {
+        this.notifier.push(s.user_id, 'session_progress', { sessionId, step: 'vpn', message: 'Checking your VPN profile…' });
+        const profile = await this.vpnProfiles.activate(s.vpn_profile_id);
+        step('wireguard_profile', { profileId: profile.id, peerIp: profile.peer_ip });
+      } else {
+        // 2. Keys.
+        const { privateKey, publicKey } = generateWireGuardKeyPair();
+        const psk = this.config.WG_USE_PRESHARED_KEY ? generatePresharedKey() : null;
+        this.#touch(sessionId, {
+          wg_public_key: publicKey,
+          wg_private_key_enc: encryptSecret(privateKey, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_private_key'),
+          wg_psk_enc: psk ? encryptSecret(psk, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_psk') : null,
+        });
 
-      // 3. Peer.
-      this.notifier.push(s.user_id, 'session_progress', { sessionId, step: 'vpn', message: 'Creating your private VPN tunnel…' });
-      const uuid = await this.opnsense.addPeer({ name: s.wg_peer_name, publicKey, presharedKey: psk, address: s.wg_peer_ip });
-      this.#touch(sessionId, { wg_peer_uuid: uuid });
-      await this.opnsense.reconfigure();
-      step('wireguard_peer', { uuid, peerIp: s.wg_peer_ip });
+        // 3. Peer.
+        this.notifier.push(s.user_id, 'session_progress', { sessionId, step: 'vpn', message: 'Creating your private VPN tunnel…' });
+        const uuid = await this.opnsense.addPeer({ name: s.wg_peer_name, publicKey, presharedKey: psk, address: s.wg_peer_ip });
+        this.#touch(sessionId, { wg_peer_uuid: uuid });
+        await this.opnsense.reconfigure();
+        step('wireguard_peer', { uuid, peerIp: s.wg_peer_ip });
+      }
 
       // 4. Firewall.
       await this.opnsense.aliasAdd(pc.firewall_alias, s.wg_peer_ip);
@@ -355,8 +376,13 @@ export class SessionService {
   async getConfig(id, viewer) {
     const s = this.getOrThrow(id);
     if (s.user_id !== viewer.id) throw forbidden('Only the person who booked this session can download its config.');
-    if (s.status !== 'active' || !s.wg_private_key_enc) throw conflict('CONFIG_UNAVAILABLE', 'The config is available only while the session is active.');
+    if (s.status !== 'active' || !(s.wg_private_key_enc || s.vpn_profile_id)) throw conflict('CONFIG_UNAVAILABLE', 'The config is available only while the session is active.');
     const pc = this.pcs.getOrThrow(s.pc_id);
+    if (s.vpn_profile_id) {
+      // Persistent profile: the same file every session (see /api/me/vpn).
+      const cfg = await this.vpnProfiles.configFor(this.users.get(s.user_id));
+      return { ...cfg, pcIp: pc.ip_address };
+    }
     const text = buildClientConfig({
       privateKey: decryptSecret(s.wg_private_key_enc, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_private_key'),
       presharedKey: s.wg_psk_enc ? decryptSecret(s.wg_psk_enc, this.config.APP_ENCRYPTION_KEY, 'sessions.wg_psk') : null,
@@ -729,6 +755,14 @@ export class SessionService {
     const peers = await this.opnsense.listPeers('tcnical-');
     let changed = false;
     for (const p of peers) {
+      if (this.vpnProfiles?.isProfilePeer(p)) {
+        if (this.vpnProfiles.keepsPeer(p)) continue;
+        await this.opnsense.deletePeer(p.uuid);
+        removed.peers += 1;
+        changed = true;
+        this.audit.write({ action: 'vpn.orphan_peer_removed', targetType: 'user', targetId: null, severity: 'warn', details: { uuid: p.uuid, name: p.name, address: p.tunnelAddress } });
+        continue;
+      }
       const m = /^tcnical-s(\d+)-/.exec(p.name);
       const sid = m ? Number(m[1]) : null;
       if (sid && liveIds.has(sid)) continue;

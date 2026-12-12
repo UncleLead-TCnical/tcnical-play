@@ -18,6 +18,13 @@ export default function Users() {
   );
 }
 
+const VPN_STATUS = {
+  active: { label: 'active', color: 'green' },
+  provisioning: { label: 'setting up', color: 'cyan' },
+  revoking: { label: 'revoking', color: 'amber' },
+  revoked: { label: 'revoked', color: 'gray' },
+};
+
 function UsersTable() {
   const { api, user: me } = useApp();
   const toast = useToast();
@@ -30,7 +37,8 @@ function UsersTable() {
     setBusy(u.id);
     try {
       const { user } = await api.patch(`/api/admin/users/${u.id}`, body);
-      q.setData((list) => list.map((x) => (x.id === user.id ? user : x)));
+      q.setData((list) => list.map((x) => (x.id === user.id ? { ...x, ...user } : x)));
+      if (body.status === 'disabled') q.reload?.(); // disabling also revokes the VPN profile
       toast.success(done);
     } catch (err) {
       toast.error(err);
@@ -45,6 +53,20 @@ function UsersTable() {
     try {
       const { sessionsRemoved } = await api.post(`/api/admin/users/${u.id}/sign-out`);
       toast.success(`Signed out ${u.name}`, `${sessionsRemoved} login${sessionsRemoved === 1 ? '' : 's'} ended.`);
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  }
+
+  async function revokeVpn(u) {
+    setBusy(u.id);
+    try {
+      const { profile } = await api.post(`/api/admin/users/${u.id}/vpn/revoke`);
+      q.setData((list) => list.map((x) => (x.id === u.id ? { ...x, vpn: profile ? { status: profile.status, peerIp: null, revokedAt: profile.revokedAt } : x.vpn } : x)));
+      toast.success(profile?.status === 'revoking' ? `Revoking ${u.name}'s VPN (retrying)` : `${u.name}'s VPN revoked`);
     } catch (err) {
       toast.error(err);
     } finally {
@@ -85,6 +107,7 @@ function UsersTable() {
                 <th>Windows</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>VPN</th>
                 <th>Last sign-in</th>
                 <th />
               </tr>
@@ -117,6 +140,16 @@ function UsersTable() {
                     <td>
                       <Pill color={st.color}>{st.label}</Pill>
                     </td>
+                    <td className="small">
+                      {u.vpn ? (
+                        <>
+                          <Pill color={VPN_STATUS[u.vpn.status]?.color ?? 'gray'}>{VPN_STATUS[u.vpn.status]?.label ?? u.vpn.status}</Pill>
+                          {u.vpn.peerIp ? <div className="tiny faint mono">{u.vpn.peerIp}</div> : null}
+                        </>
+                      ) : (
+                        <span className="faint">none</span>
+                      )}
+                    </td>
                     <td className="small muted">{u.lastLoginAt ? formatRelative(u.lastLoginAt) : 'never'}</td>
                     <td className="actions">
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
@@ -134,6 +167,11 @@ function UsersTable() {
                             >
                               {u.role === 'admin' ? 'Make member' : 'Make admin'}
                             </Button>
+                            {u.vpn && u.vpn.status !== 'revoked' ? (
+                              <Button size="sm" disabled={busy === u.id} onClick={() => setConfirm({ kind: 'vpn', u })}>
+                                Revoke VPN
+                              </Button>
+                            ) : null}
                             {u.status !== 'disabled' ? (
                               <Button size="sm" variant="danger" disabled={busy === u.id} onClick={() => setConfirm({ kind: 'disable', u })}>
                                 Disable
@@ -161,6 +199,19 @@ function UsersTable() {
           onConfirm={() => patch(confirm.u, { status: 'disabled' }, `${confirm.u.name} disabled`)}
         >
           They are signed out everywhere and cannot book or connect until you approve them again.
+        </ConfirmDialog>
+      ) : null}
+      {confirm?.kind === 'vpn' ? (
+        <ConfirmDialog
+          title={`Revoke ${confirm.u.name}'s VPN?`}
+          danger
+          confirmLabel="Revoke VPN"
+          busy={busy === confirm.u.id}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => revokeVpn(confirm.u)}
+        >
+          Their VPN profile stops working on every device and a running session ends now. They can set up a new profile afterwards unless you also disable
+          the account.
         </ConfirmDialog>
       ) : null}
       {confirm?.kind === 'signout' ? (

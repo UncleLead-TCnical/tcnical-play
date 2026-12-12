@@ -7,6 +7,7 @@ import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
 import QuickActionBar from './QuickActionBar.jsx';
 import DisplaySettings from './DisplaySettings.jsx';
+import { VpnOffBanner, VpnSettings } from './Vpn.jsx';
 import { Avatar, Button, Link, Modal, Pill } from './ui.jsx';
 import Icon from './Icon.jsx';
 import { BrandMark, BrandName } from '../views/AuthScreens.jsx';
@@ -127,7 +128,7 @@ function NotificationsMenu() {
   );
 }
 
-function UserMenu({ onOpenDisplay }) {
+function UserMenu({ onOpenDisplay, onOpenVpn }) {
   const app = useApp();
   const { user, signOut, isAdmin, api } = app;
   const toast = useToast();
@@ -188,6 +189,18 @@ function UserMenu({ onOpenDisplay }) {
           >
             <Icon name="settings" size={16} />
             Display &amp; controller
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
+              onOpenVpn?.();
+            }}
+          >
+            <Icon name="wifi" size={16} />
+            VPN
           </button>
           {isAdmin ? (
             <Link to="/admin" className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
@@ -252,6 +265,7 @@ export function SessionBanner() {
 export default function AppShell({ children }) {
   const { isAdmin } = useApp();
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [vpnOpen, setVpnOpen] = useState(false);
   return (
     <div className="shell">
       <header className="topbar">
@@ -270,15 +284,17 @@ export default function AppShell({ children }) {
         <div className="topbar-right">
           <LiveDot />
           <NotificationsMenu />
-          <UserMenu onOpenDisplay={() => setDisplayOpen(true)} />
+          <UserMenu onOpenDisplay={() => setDisplayOpen(true)} onOpenVpn={() => setVpnOpen(true)} />
         </div>
       </header>
       <main className="page">
         <SessionBanner />
+        <VpnOffBanner />
         {children}
       </main>
       <QuickActionBar onOpenSettings={() => setDisplayOpen(true)} />
       {displayOpen ? <DisplaySettings onClose={() => setDisplayOpen(false)} /> : null}
+      {vpnOpen ? <VpnSettings onClose={() => setVpnOpen(false)} /> : null}
     </div>
   );
 }

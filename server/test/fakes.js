@@ -62,6 +62,7 @@ export class FakeOpnsense {
     return true;
   }
   async killStates(ip) { this.check('killStates', ip); this.killed.push(ip); return 2; }
+  async handshakes() { this.check('handshakes'); return { ...(this.handshakeTimes ?? {}) }; }
   async wake(iface, mac) { this.check('wake', { iface, mac }); this.wakes.push({ iface, mac }); this.onWake?.(mac); return true; }
 }
 

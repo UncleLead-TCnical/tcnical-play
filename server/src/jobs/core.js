@@ -37,7 +37,10 @@ export function registerCoreJobs(scheduler, { config, db, logger, services }) {
     intervalMs: config.REVOCATION_RETRY_INTERVAL_SECONDS * 1000,
     runOnStart: true,
     timeoutMs: 10 * 60_000,
-    run: () => sessions.retryDue(),
+    run: async () => {
+      await sessions.retryDue();
+      await services.vpnProfiles?.retryDue();
+    },
   });
 
   scheduler.add('core:orphan-scan', {
