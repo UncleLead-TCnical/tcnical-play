@@ -17,19 +17,36 @@
 API responses are not compressed: they are small, and the event stream must
 not be buffered.
 
-## Known: 2-second stalls in the reverse proxy
+## Solved: stalls in the reverse proxy (2026-12-12)
 
-Measured 2026-12-12. Through the proxy (10.0.40.10), a request took about
-2.05 s whenever none had been checked in the last 5 seconds or so. The same
-request straight to the portal took about 1 ms, and the request reached the
-portal 2 s after it was sent. Other sites behind the same proxy showed the same
-delay; the Pangolin dashboard itself did not.
+**Symptom.** Every site behind Pangolin paused for 1.3 to 2 s on the first
+request after a short pause, and about every 5 s during steady use. The portal
+itself answered in about 1 ms.
 
-That fits Pangolin's per-request access check (Badger) waiting for something
-that times out after 2 s, with the answer cached for about 5 s. The cause has
-to be found on the Pangolin host. The portal cannot remove this delay.
+**Cause.** For each request Pangolin looks up the site's access settings and
+caches them for 5 s. That lookup joins 14 tables. Most of them are empty and have
+no planner statistics, so Postgres expected 739 billion rows instead of 1 and
+JIT-compiled the query each time. Compiling took over a second; the query itself
+takes under 1 ms.
 
-To check, from a machine that uses the proxy:
+**Fix.** Turn JIT off in Pangolin's Postgres (run on the Pangolin host, no restart):
+
+```sh
+docker exec postgres psql -U pangolin -d pangolin \
+  -c "ALTER SYSTEM SET jit = off" -c "SELECT pg_reload_conf()"
+```
+
+| Request after a pause | Time |
+|---|---|
+| JIT on, older host (4th-gen i5) | about 2.05 s |
+| JIT on, newer host (Ryzen 9 3950X) | about 1.35 s |
+| JIT off, newer host | about 0.04 s |
+
+The setting is stored with the database and survives restarts. Set it again if
+the Postgres data directory is ever recreated. Undo with
+`ALTER SYSTEM RESET jit` and the same reload.
+
+**To check**, from a machine that uses the proxy:
 
 ```sh
 for gap in 0 7 0 7; do
@@ -38,7 +55,5 @@ for gap in 0 7 0 7; do
 done
 ```
 
-Healthy: every line well under 0.2 s. Stalling: about 2 s after each gap of 7.
-
-On the Pangolin host, look at the Pangolin and Traefik logs while this runs, for
-lookups or connections that time out (DNS, GeoIP, an unreachable service).
+Healthy: every line well under 0.2 s. If the lines after a gap of 7 take a second
+or more, check `SHOW jit` in Pangolin's Postgres first.
