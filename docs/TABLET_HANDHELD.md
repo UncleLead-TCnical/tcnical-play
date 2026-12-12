@@ -39,6 +39,7 @@ tablet styles are scoped to it (`web/src/styles/theme.css`, end of file).
 | `TABLET_HANDHELD_MODE` | server `.env` | `auto` | `auto`: devices choose as above. `off`: everyone gets `standard`, controller navigation is off, session profiles are not recorded. |
 | `HOST_TOUCH_HELPERS` | server `.env` | `false` | `true`: sessions started from a tablet-profile device ask the Windows agent (1.1+) to turn on the touch keyboard for that player. |
 | `users.ui_profile` | *Display & controller*, `PUT /api/me/preferences` | `auto` | account default: `auto`, `standard` or `tablet` |
+| `users.force_tablet_mode` | *Display & controller* > *Force Windows tablet mode on the gaming PC*, `PUT /api/me/preferences` | off | ask the Windows agent (1.2+) to force tablet mode for this user's sessions; shown only when `HOST_TOUCH_HELPERS=true`. A session start may override it (`forceTabletMode`); the value used is kept as `sessions.tablet_mode` |
 | Device layout | *Display & controller* | Automatic | per browser override |
 | Controller navigation | *Display & controller* | on | per browser (`tcnical.controllerNav`) |
 | `pcs.host_os` | Admin > PC Fleet > advanced | `windows` | `linux` is accepted but refuses sessions (`HOST_OS_UNSUPPORTED`) |
@@ -96,13 +97,23 @@ only (auto-open on text fields plus the taskbar button). See
 [AGENT.md](AGENT.md#input-profiles-agent-11). The admin console shows what
 each agent supports under `hostCapabilities`.
 
+**Force Windows tablet mode** (agent 1.2, migration `004_force_tablet_mode.sql`)
+is a separate, explicit switch in *Display & controller*, for stylus
+tablets without a keyboard. It applies from the next session start and is
+undone at teardown. Windows 10 gets real tablet mode; Windows 11 has none,
+so it gets the slate posture (visible only on touch convertibles) plus the
+touch keyboard, touch-optimised taskbar and item check boxes. The session
+dialog shows *tablet mode forced*; the audit entry
+`session.provision.agent_prepared` holds the agent's result and warnings.
+Details: [AGENT.md](AGENT.md#forced-tablet-mode-agent-12).
+
 Server side this goes through the host platform layer
 (`server/src/platform/`):
 
 | File | Role |
 |------|------|
 | `index.js` | the platform contract, `createPlatforms(config)`, `hostPlatformFor(platforms, pc)` |
-| `windows.js` | sessions supported; forwards `inputProfile` only when `HOST_TOUCH_HELPERS=true` |
+| `windows.js` | sessions supported; forwards `inputProfile` and `tabletMode: true` only when `HOST_TOUCH_HELPERS=true` |
 | `linux.js` | stub: refuses sessions with `HOST_OS_UNSUPPORTED` (503) before any peer, booking or account is created |
 | `constants.js` | host OS list, input profiles, capability names |
 
@@ -158,6 +169,24 @@ module and an agent, without changing the session flow.
 
    **Rollback:** set `HOST_TOUCH_HELPERS=false` (the agent is then never
    asked), or put agent 1.0 back the same way.
+7. **Forced tablet mode (optional, changes the gaming PC).** Install agent
+   1.2 as in step 6; *Check* the PC: `hostCapabilities` lists `tablet-mode`.
+   Run `agent\tests\tablet-mode.tests.ps1` once on the PC (no admin, uses a
+   test key only). In *Display & controller* tick *Force Windows tablet mode
+   on the gaming PC* and start a session. The session dialog shows
+   *tablet mode forced*; the audit entry `session.provision.agent_prepared`
+   shows `tabletMode.applied` (or `deferred`) and the warnings. On the PC:
+
+   ```powershell
+   Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' | Select-Object ConvertibleSlateMode   # 0
+   Get-Content C:\ProgramData\TcnicalAgent\tablet-mode.state.json                                                    # original value
+   ```
+
+   As the player (Windows 11): `ExpandableTaskbar` and `AutoCheckSelect` are
+   1 under `HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`.
+   End the session: the state file is gone and `ConvertibleSlateMode` is
+   back to its saved value. **Rollback:** untick the box, or set
+   `HOST_TOUCH_HELPERS=false`, or put the previous agent back.
 
 ## Linux: what remains
 

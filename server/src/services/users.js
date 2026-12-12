@@ -38,6 +38,7 @@ export function toUserDto(row) {
     windowsDisplayName: row.windows_display_name,
     windowsUsername: row.windows_username,
     uiProfile: row.ui_profile ?? 'auto',
+    forceTabletMode: Boolean(row.force_tablet_mode),
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
     approvedAt: row.approved_at,
@@ -254,6 +255,17 @@ export class UserService {
     if (user.ui_profile !== uiProfile) {
       this.db.prepare('UPDATE users SET ui_profile = ?, updated_at = ? WHERE id = ?').run(uiProfile, this.now(), id);
       this.audit.write({ action: 'user.ui_profile_set', actorUserId: id, targetType: 'user', targetId: id, details: { uiProfile } });
+    }
+    return toUserDto(this.get(id));
+  }
+
+  /** Account preference: force Windows tablet mode on the gaming PC for my sessions (migration 004). */
+  setForceTabletMode(id, enabled) {
+    const value = enabled ? 1 : 0;
+    const user = this.getOrThrow(id);
+    if ((user.force_tablet_mode ?? 0) !== value) {
+      this.db.prepare('UPDATE users SET force_tablet_mode = ?, updated_at = ? WHERE id = ?').run(value, this.now(), id);
+      this.audit.write({ action: 'user.force_tablet_mode_set', actorUserId: id, targetType: 'user', targetId: id, details: { forceTabletMode: Boolean(value) } });
     }
     return toUserDto(this.get(id));
   }

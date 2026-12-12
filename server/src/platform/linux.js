@@ -39,6 +39,11 @@ export class LinuxHostPlatform {
     return this.capabilities(health).includes(CAP_INPUT_PROFILE);
   }
 
+  /** No OS tablet mode on Linux desktops yet (GNOME/KDE have no direct equivalent). */
+  supportsTabletMode() {
+    return false;
+  }
+
   prepareFields() {
     return {};
   }

@@ -5,6 +5,9 @@ export const INPUT_PROFILES = ['standard', 'tablet'];
 /** Capability a host agent reports in GET /health when it can apply input profiles. */
 export const CAP_INPUT_PROFILE = 'input-profile';
 
+/** Capability a Windows agent (1.2+) reports when it can force tablet mode. */
+export const CAP_TABLET_MODE = 'tablet-mode';
+
 /** Capabilities from a stored or live health payload. */
 export function reportedCapabilities(health) {
   const caps = health?.capabilities;

@@ -10,9 +10,14 @@
  * "standard" removes those values again. Agents older than 1.1 ignore the
  * field, so the call is safe either way; capabilities() tells the admin
  * console whether the PC actually supports it.
+ *
+ * Forced tablet mode (same switch, user preference force_tablet_mode): the
+ * prepare call carries `tabletMode: true` and agent 1.2+ turns on Windows 10
+ * tablet mode, or on Windows 11 the slate posture plus touch settings, and
+ * restores them at teardown. Older agents ignore the field.
  */
 import { unavailable } from '../lib/errors.js';
-import { CAP_INPUT_PROFILE, reportedCapabilities } from './constants.js';
+import { CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
 
 export class WindowsHostPlatform {
   constructor({ config }) {
@@ -34,9 +39,17 @@ export class WindowsHostPlatform {
     return this.capabilities(health).includes(CAP_INPUT_PROFILE);
   }
 
-  /** Only send inputProfile when helpers are enabled and the client reported a profile. */
-  prepareFields({ inputProfile } = {}) {
+  supportsTabletMode(health) {
+    return this.capabilities(health).includes(CAP_TABLET_MODE);
+  }
+
+  /**
+   * Only send helper fields when host helpers are enabled: inputProfile when the
+   * client reported one, tabletMode only when it is forced (never `false`, so
+   * the payload of a normal session stays what older agents expect).
+   */
+  prepareFields({ inputProfile, tabletMode } = {}) {
     if (!this.config.HOST_TOUCH_HELPERS || this.config.TABLET_HANDHELD_MODE === 'off') return {};
-    return inputProfile ? { inputProfile } : {};
+    return { ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}) };
   }
 }
