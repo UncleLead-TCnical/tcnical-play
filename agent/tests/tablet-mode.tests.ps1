@@ -61,6 +61,8 @@ try {
     Check 'Windows 10 sets TabletMode and SignInMode' (($w10 -contains 'TabletMode') -and ($w10 -contains 'SignInMode') -and -not ($w10 -contains 'ExpandableTaskbar')) ($w10 -join ',')
     Check 'Windows 11 sets touch taskbar and check boxes, no TabletMode' (($w11 -contains 'ExpandableTaskbar') -and ($w11 -contains 'AutoCheckSelect') -and -not ($w11 -contains 'TabletMode')) ($w11 -join ',')
     Check 'both turn on the touch keyboard' (($w10 -contains 'EnableDesktopModeAutoInvoke') -and ($w11 -contains 'EnableDesktopModeAutoInvoke'))
+    $tap = @(Get-TcnTabletModeUserValues 26300 | Where-Object { $_.Name -eq 'TouchKeyboardTapInvoke' })
+    Check 'touch keyboard shows even with a keyboard attached (TouchKeyboardTapInvoke=2)' (($tap.Count -eq 1) -and ($tap[0].Value -eq 2))
 
     # Slate posture: value absent before.
     Reset-Sandbox

@@ -70,7 +70,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.2.0'
+$AgentVersion = '1.2.1'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -928,13 +928,16 @@ function Switch-TcnConsoleUser {
 # -----------------------------------------------------------------------------
 # "tablet" turns on the touch keyboard for the player's account: it pops up
 # when a text field gets touch focus (desktop mode auto-invoke) and the
-# keyboard button shows in the taskbar. "standard" removes both values again
+# keyboard button shows in the taskbar. On Windows 11 the auto-invoke only
+# works "when no keyboard is attached" unless TouchKeyboardTapInvoke is 2
+# (Always): gaming PCs usually have a USB keyboard plugged in, so it is set
+# too (Windows 10 ignores it). "standard" removes all three values again
 # (Windows defaults). The values live in the player's own hive, which is only
 # loaded while the player is signed in, so a request that arrives before the
 # sign-in finishes is kept in memory and applied by Invoke-TcnTick.
 $script:InputProfiles = @('standard', 'tablet')
 $script:TabletTipSubKey = 'Software\Microsoft\TabletTip\1.7'
-$script:TabletTipValues = @('EnableDesktopModeAutoInvoke', 'TipbandDesiredVisibility')
+$script:TabletTipValues = [ordered]@{ EnableDesktopModeAutoInvoke = 1; TipbandDesiredVisibility = 1; TouchKeyboardTapInvoke = 2 }
 $script:PendingInputProfiles = @{}
 
 function Get-TcnUserSid {
@@ -957,11 +960,11 @@ function Set-TcnInputProfileValues {
     $key = $hive + '\' + $script:TabletTipSubKey
     if ($ProfileName -eq 'tablet') {
         if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
-        foreach ($name in $script:TabletTipValues) {
-            $null = New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value 1 -Force
+        foreach ($name in $script:TabletTipValues.Keys) {
+            $null = New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value $script:TabletTipValues[$name] -Force
         }
     } elseif (Test-Path -LiteralPath $key) {
-        foreach ($name in $script:TabletTipValues) {
+        foreach ($name in $script:TabletTipValues.Keys) {
             Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
         }
     }
@@ -1041,7 +1044,8 @@ function Get-TcnTabletModeUserValues {
     $adv = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
     $values = @(
         @{ Key = $script:TabletTipSubKey; Name = 'EnableDesktopModeAutoInvoke'; Value = 1 },
-        @{ Key = $script:TabletTipSubKey; Name = 'TipbandDesiredVisibility'; Value = 1 }
+        @{ Key = $script:TabletTipSubKey; Name = 'TipbandDesiredVisibility'; Value = 1 },
+        @{ Key = $script:TabletTipSubKey; Name = 'TouchKeyboardTapInvoke'; Value = 2 }
     )
     if ($Build -ge $script:Win11Build) {
         $values += @{ Key = $adv; Name = 'ExpandableTaskbar'; Value = 1 }

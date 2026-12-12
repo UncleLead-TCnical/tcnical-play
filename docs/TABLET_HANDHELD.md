@@ -161,11 +161,11 @@ module and an agent, without changing the session flow.
 
    ```powershell
    Get-ItemProperty 'HKCU:\Software\Microsoft\TabletTip\1.7' |
-       Select-Object EnableDesktopModeAutoInvoke, TipbandDesiredVisibility   # both 1
+       Select-Object EnableDesktopModeAutoInvoke, TipbandDesiredVisibility, TouchKeyboardTapInvoke   # 1, 1, 2
    ```
 
    Tapping a text field in the stream opens the touch keyboard. A session
-   from a `standard` device removes both values again.
+   from a `standard` device removes the three values again.
 
    **Rollback:** set `HOST_TOUCH_HELPERS=false` (the agent is then never
    asked), or put agent 1.0 back the same way.

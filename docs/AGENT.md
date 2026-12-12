@@ -82,8 +82,9 @@ the agent writes, in the player's own hive
 |-------|------|--------|
 | `EnableDesktopModeAutoInvoke` | DWORD 1 | touch keyboard opens when a text field gets focus, even without tablet posture |
 | `TipbandDesiredVisibility` | DWORD 1 | keyboard button on the taskbar |
+| `TouchKeyboardTapInvoke` | DWORD 2 | Windows 11 *Show the touch keyboard: Always* (agent 1.2.1). The default, *when no keyboard attached*, never fires on a gaming PC with a USB keyboard plugged in; Windows 10 ignores the value |
 
-`standard` removes both values again. Nothing machine-wide changes.
+`standard` removes these values again. Nothing machine-wide changes.
 
 The hive is only loaded while the player is signed in, so a fresh account is
 handled on the agent's tick: the profile waits as pending for up to
