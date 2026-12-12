@@ -211,3 +211,21 @@ describe("admin users: VPN column", () => {
     expect(await screen.findByText("revoked")).toBeTruthy();
   });
 });
+
+describe("session window: tablet keyboard hint", () => {
+  const base = { id: 12, status: "active", pc: { id: 1, name: "Living Room PC", ipAddress: "10.10.50.10" }, endsAt: Date.now() + 3_600_000, secondsLeft: 3600, peerIp: "10.10.50.129", configAvailable: false, sunshinePaired: true };
+
+  test("shown for sessions started from a tablet", async () => {
+    const api = fakeApi({ "GET /api/sessions/:id": () => ({ session: { ...base, inputProfile: "tablet" } }) });
+    renderWithApp(<SessionModal sessionId={12} onClose={() => {}} />, { api });
+    expect(await screen.findByText("Typing on a tablet")).toBeTruthy();
+    expect(screen.getByText("three fingers")).toBeTruthy();
+  });
+
+  test("hidden on a standard device", async () => {
+    const api = fakeApi({ "GET /api/sessions/:id": () => ({ session: { ...base, inputProfile: null } }) });
+    renderWithApp(<SessionModal sessionId={12} onClose={() => {}} />, { api });
+    expect(await screen.findByText(/Moonlight is paired/)).toBeTruthy();
+    expect(screen.queryByText("Typing on a tablet")).toBeNull();
+  });
+});
