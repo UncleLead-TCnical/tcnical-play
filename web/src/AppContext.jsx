@@ -7,11 +7,21 @@ import { api } from './lib/api.js';
 import { events } from './lib/events.js';
 import { webPlugins } from './core/pluginRegistry.js';
 import { navigate } from './lib/router.js';
+import { queryCache, readSignedInHint, writeSignedInHint } from './lib/queryCache.js';
 
 const AppCtx = createContext(null);
 const ToastCtx = createContext(null);
 
 const PUBLIC_PATHS = new Set(['/login']);
+const FLEET_PATHS = new Set(['/', '/fleet', '/book']);
+
+/** Returning user: ask for the first page's data together with /api/me, not after it. */
+function prefetchStart() {
+  if (!readSignedInHint()) return;
+  queryCache.prefetch('sessions', () => api.get('/api/sessions/current'));
+  queryCache.prefetch('manifest', () => api.get('/api/plugins/manifest'));
+  if (FLEET_PATHS.has(window.location.pathname)) queryCache.prefetch('pcs', () => api.get('/api/pcs').then((d) => d.pcs));
+}
 
 export function AppProvider({ children }) {
   const [status, setStatus] = useState('loading'); // loading | anon | ready | error
@@ -24,7 +34,7 @@ export function AppProvider({ children }) {
 
   const loadManifest = useCallback(async () => {
     try {
-      await webPlugins.load((url) => api.get(url));
+      await webPlugins.load((url) => queryCache.fetch('manifest', () => api.get(url)));
     } catch {
       webPlugins.setManifest([]);
     }
@@ -43,6 +53,8 @@ export function AppProvider({ children }) {
     try {
       const data = await api.get('/api/me');
       api.setCsrfToken(data.csrfToken);
+      if (meRef.current && meRef.current.user?.id !== data.user?.id) queryCache.clear();
+      writeSignedInHint(!data.pendingApproval);
       meRef.current = data;
       setMe(data);
       setStatus('ready');
@@ -71,8 +83,16 @@ export function AppProvider({ children }) {
         setStatus('anon');
       }
     });
+    prefetchStart();
     refreshMe();
   }, [refreshMe]);
+
+  // Signed out (here, or the login expired): forget everything that was cached.
+  useEffect(() => {
+    if (status !== 'anon') return;
+    queryCache.clear();
+    writeSignedInHint(false);
+  }, [status]);
 
   // After sign-in: realtime + plugins + unread count.
   const signedIn = status === 'ready';

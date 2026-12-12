@@ -19,7 +19,7 @@ import { instantEnd } from '../lib/booking.js';
 export default function Fleet() {
   const { api, user } = useApp();
   const { sessions } = useSessions();
-  const fleet = useAsync((signal) => api.get('/api/pcs', { signal }).then((d) => d.pcs), [api]);
+  const fleet = useAsync((signal) => api.get('/api/pcs', { signal }).then((d) => d.pcs), [api], { cacheKey: 'pcs' });
   const reload = useDebounced(fleet.reload, 250);
   const [connectPc, setConnectPc] = useState(null);
 

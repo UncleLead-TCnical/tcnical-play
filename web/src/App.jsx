@@ -7,20 +7,37 @@
  *   no display name    -> first-launch setup
  *   approved           -> app shell with Fleet, Calendar, My Bookings, Admin
  */
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { AppProvider, useApp } from './AppContext.jsx';
 import { SessionProvider, useSessions } from './SessionContext.jsx';
 import { UiProfileProvider } from './UiProfileContext.jsx';
 import AppShell from './components/AppShell.jsx';
 import Toasts from './components/Toasts.jsx';
-import { Alert, Button, Spinner } from './components/ui.jsx';
+import { Alert, Button, LoadingBlock, Spinner } from './components/ui.jsx';
 import { LoginScreen, PendingScreen, SetupScreen } from './views/AuthScreens.jsx';
 import Fleet from './views/Fleet.jsx';
 import Calendar from './views/Calendar.jsx';
 import MyBookings from './views/MyBookings.jsx';
 import SessionModal from './views/SessionModal.jsx';
-import AdminConsole from './views/admin/AdminConsole.jsx';
 import { matchPath, navigate, useLocation } from './lib/router.js';
+
+// Only admins need the console: members never download it.
+const loadAdmin = () => import('./views/admin/AdminConsole.jsx');
+const AdminConsole = lazy(() => loadAdmin().catch(() => ({ default: ViewLoadFailed })));
+
+/** The file could not be fetched: offline, or a tab from before the last release. */
+export function ViewLoadFailed() {
+  return (
+    <Alert kind="warning" title="This page could not be loaded">
+      <div className="stack">
+        <span>Check your connection, or reload to get the latest version of the portal.</span>
+        <Button icon="refresh" onClick={() => window.location.reload()}>
+          Reload
+        </Button>
+      </div>
+    </Alert>
+  );
+}
 
 export default function App() {
   return (
@@ -81,6 +98,13 @@ function MainApp({ path }) {
     }
   }, [deep?.id, openSession]);
 
+  // Admins: fetch the console while idle, so opening it is instant.
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    const t = setTimeout(() => loadAdmin().catch(() => undefined), 1500);
+    return () => clearTimeout(t);
+  }, [isAdmin]);
+
   // Legacy/pending redirects.
   useEffect(() => {
     if (path === '/pending' || path === '/setup') navigate('/', { replace: true });
@@ -96,7 +120,7 @@ function MainApp({ path }) {
 
   return (
     <AppShell>
-      {page}
+      <Suspense fallback={<LoadingBlock />}>{page}</Suspense>
       {openId ? <SessionModal sessionId={openId} onClose={closeSession} /> : null}
     </AppShell>
   );

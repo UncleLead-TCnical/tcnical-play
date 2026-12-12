@@ -75,6 +75,20 @@ export function trustProxySetting(value) {
   return v;
 }
 
+/**
+ * Cache policy for the built web app. /assets/* names contain a content hash, so
+ * they never change. The HTML is reused briefly and refreshed in the background:
+ * opening the portal does not wait for the network, and a release shows up within
+ * about an hour at most (as before).
+ * @param {string} relPath path below the web root
+ */
+export function staticCacheControl(relPath) {
+  const p = relPath.replaceAll('\\', '/');
+  if (p.startsWith('assets/')) return 'public, max-age=31536000, immutable';
+  if (/\.html(\.(br|gz))?$/.test(p)) return 'public, max-age=300, stale-while-revalidate=3300';
+  return 'public, max-age=86400';
+}
+
 export async function buildApp({ config, db, logger, adapters = {}, plugins = builtInPlugins, env = process.env, now = () => Date.now() }) {
   const app = Fastify({
     logger: logger ?? {
@@ -206,12 +220,21 @@ export async function buildApp({ config, db, logger, adapters = {}, plugins = bu
   const webDir = path.resolve(path.join(here, '..'), config.WEB_DIST_DIR);
   const hasWeb = fs.existsSync(path.join(webDir, 'index.html'));
   if (hasWeb) {
-    await app.register(fastifyStatic, { root: webDir, prefix: '/', index: ['index.html'], maxAge: '1h', immutable: false });
+    await app.register(fastifyStatic, {
+      root: webDir,
+      prefix: '/',
+      index: ['index.html'],
+      // .br/.gz siblings are written by the web build (web/vite.config.js); no CPU per request.
+      preCompressed: true,
+      cacheControl: false,
+      setHeaders: (reply, file) => reply.header('cache-control', staticCacheControl(path.relative(webDir, file))),
+    });
   }
   app.setNotFoundHandler((request, reply) => {
     const p = request.url.split('?')[0];
-    if (request.method === 'GET' && hasWeb && !p.startsWith('/api/') && !p.startsWith('/auth/')) {
-      return reply.type('text/html').header('cache-control', 'no-cache').sendFile('index.html');
+    // A missing hashed file (old tab after a release) must be a 404, never index.html.
+    if (request.method === 'GET' && hasWeb && !p.startsWith('/api/') && !p.startsWith('/auth/') && !p.startsWith('/assets/')) {
+      return reply.type('text/html').sendFile('index.html');
     }
     return reply.code(404).send({ error: 'NOT_FOUND', message: 'Not found.' });
   });

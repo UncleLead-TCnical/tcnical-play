@@ -28,6 +28,7 @@ export default function MyBookings() {
       return api.get(`/api/bookings?mine=1&include=all&from=${from}&to=${to}`, { signal }).then((d) => d.bookings ?? []);
     },
     [ahead],
+    { cacheKey: 'my-bookings' },
   );
   const reload = useDebounced(q.reload, 250);
   useEvent(['bookings', 'session'], () => reload());
