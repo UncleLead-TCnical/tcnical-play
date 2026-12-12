@@ -9,7 +9,7 @@ import { detectTouchFirst, readControllerNav, readDevicePref, resolveProfile, wr
 import { pickNext } from '../src/lib/gamepad/spatial.js';
 import { createGamepadNavigator, readPressed, REPEAT_DELAY_MS, REPEAT_RATE_MS } from '../src/lib/gamepad/navigator.js';
 import { createDomActions, moveFocus } from '../src/lib/gamepad/actions.js';
-import { TestUiProfileProvider, UiProfileProvider } from '../src/UiProfileContext.jsx';
+import { TestUiProfileProvider, UiProfileProvider, useUiProfile } from '../src/UiProfileContext.jsx';
 import QuickActionBar from '../src/components/QuickActionBar.jsx';
 import DisplaySettings from '../src/components/DisplaySettings.jsx';
 import { ConnectNowDialog } from '../src/views/Fleet.jsx';
@@ -238,6 +238,46 @@ describe('components', () => {
     fireEvent.click(within(account).getByRole('button', { name: 'Tablet & handheld' }));
     await waitFor(() => expect(setAccountPref).toHaveBeenCalledWith('tablet'));
     expect(screen.getByRole('table', { name: 'Controller buttons' })).toBeTruthy();
+  });
+
+  test('the Windows tablet mode toggle only shows when the server can apply it, and saves it', async () => {
+    const setForceTabletMode = vi.fn(async () => {});
+    const { unmount } = renderWithApp(
+      <TestUiProfileProvider value={{ active: true, profile: 'tablet', hostTabletMode: false, setForceTabletMode }}>
+        <DisplaySettings onClose={() => {}} />
+      </TestUiProfileProvider>,
+    );
+    expect(screen.queryByRole('checkbox', { name: /Force Windows tablet mode/ })).toBeNull();
+    unmount();
+
+    renderWithApp(
+      <TestUiProfileProvider value={{ active: true, profile: 'tablet', hostTabletMode: true, forceTabletMode: false, setForceTabletMode }}>
+        <DisplaySettings onClose={() => {}} />
+      </TestUiProfileProvider>,
+    );
+    const box = screen.getByRole('checkbox', { name: /Force Windows tablet mode/ });
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(setForceTabletMode).toHaveBeenCalledWith(true));
+  });
+
+  test('the provider saves forceTabletMode through /api/me/preferences', async () => {
+    const api = fakeApi({ 'PUT /api/me/preferences': () => ({ user: makeUser({ forceTabletMode: true }) }) });
+    let ctx = null;
+    function Grab() {
+      ctx = useUiProfile();
+      return null;
+    }
+    renderWithApp(
+      <UiProfileProvider>
+        <Grab />
+      </UiProfileProvider>,
+      { api, user: makeUser({ forceTabletMode: false }), ctx: { me: { app: { tabletHandheld: { mode: 'auto', hostTouchHelpers: true, hostTabletMode: true } } } } },
+    );
+    await waitFor(() => expect(ctx?.hostTabletMode).toBe(true));
+    expect(ctx.forceTabletMode).toBe(false);
+    await ctx.setForceTabletMode(true);
+    expect(api.calls.find((c) => c.url === '/api/me/preferences').body).toEqual({ forceTabletMode: true });
   });
 
   test('sessions started in tablet mode report clientProfile', async () => {

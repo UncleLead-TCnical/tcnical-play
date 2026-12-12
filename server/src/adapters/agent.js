@@ -68,9 +68,12 @@ export class AgentAdapter {
     return this.call(pc, 'GET', '/health', undefined, { timeoutMs: Math.min(this.config.AGENT_TIMEOUT_MS, 5000) });
   }
 
-  /** inputProfile ('standard' | 'tablet') is sent only when the platform asks for it (agent 1.1+). */
-  prepareSession(pc, { sessionId, username, displayName, inputProfile }) {
-    const body = { sessionId, username, displayName, ...(inputProfile ? { inputProfile } : {}) };
+  /**
+   * inputProfile ('standard' | 'tablet', agent 1.1+) and tabletMode (true, agent
+   * 1.2+) are sent only when the platform asks for them.
+   */
+  prepareSession(pc, { sessionId, username, displayName, inputProfile, tabletMode }) {
+    const body = { sessionId, username, displayName, ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}) };
     return this.call(pc, 'POST', '/session/prepare', body, { timeoutMs: 30_000 });
   }
 

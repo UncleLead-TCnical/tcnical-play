@@ -49,6 +49,18 @@ export default function DisplaySettings({ onClose }) {
   const [saving, setSaving] = useState(false);
   const off = ui.serverMode === 'off';
 
+  async function saveTabletMode(enabled) {
+    setSaving(true);
+    try {
+      await ui.setForceTabletMode(enabled);
+      toast.success?.(enabled ? 'Windows tablet mode will be forced from your next session' : 'Windows tablet mode will no longer be forced');
+    } catch (err) {
+      toast.error(err, 'Could not save');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveAccount(value) {
     setSaving(true);
     try {
@@ -71,6 +83,17 @@ export default function DisplaySettings({ onClose }) {
         <GroupField label="Account default" hint="Used on devices where you have not chosen a layout.">
           <Segmented label="Account default layout" options={DEVICE_OPTIONS} value={ui.accountPref} onChange={(v) => !saving && v !== ui.accountPref && saveAccount(v)} />
         </GroupField>
+        {ui.hostTabletMode ? (
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={ui.forceTabletMode} disabled={saving} onChange={(e) => saveTabletMode(e.target.checked)} /> Force Windows tablet mode on the gaming PC
+            </label>
+            <span className="hint">
+              For tablets with a stylus and no keyboard. Applies from your next session and is undone when it ends. Windows 10 switches to tablet
+              mode; Windows 11 has no tablet mode, so you get its touch settings (touch keyboard, touch-friendly taskbar and file selection).
+            </span>
+          </div>
+        ) : null}
         <label className="check">
           <input type="checkbox" checked={ui.controllerNav} disabled={off} onChange={(e) => ui.setControllerNav(e.target.checked)} /> Navigate the portal with a game controller
         </label>

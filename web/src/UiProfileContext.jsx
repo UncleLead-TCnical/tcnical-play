@@ -36,6 +36,9 @@ const FALLBACK = Object.freeze({
   gamepadName: null,
   controllerNav: false,
   hostTouchHelpers: false,
+  hostTabletMode: false,
+  forceTabletMode: false,
+  setForceTabletMode: async () => {},
   setDevicePref: () => {},
   setAccountPref: async () => {},
   setControllerNav: () => {},
@@ -55,6 +58,8 @@ export function UiProfileProvider({ children, win = window }) {
   const { sessions, openSession } = useSessions();
   const serverMode = me?.app?.tabletHandheld?.mode ?? 'auto';
   const hostTouchHelpers = Boolean(me?.app?.tabletHandheld?.hostTouchHelpers);
+  const hostTabletMode = Boolean(me?.app?.tabletHandheld?.hostTabletMode);
+  const forceTabletMode = Boolean(user?.forceTabletMode);
   const accountPref = user?.uiProfile ?? 'auto';
 
   const [devicePref, setDevicePrefState] = useState(() => readDevicePref(win));
@@ -163,6 +168,13 @@ export function UiProfileProvider({ children, win = window }) {
     },
     [api, refreshMe],
   );
+  const setForceTabletMode = useCallback(
+    async (enabled) => {
+      await api.put('/api/me/preferences', { forceTabletMode: Boolean(enabled) });
+      await refreshMe();
+    },
+    [api, refreshMe],
+  );
 
   const value = useMemo(
     () => ({
@@ -177,11 +189,14 @@ export function UiProfileProvider({ children, win = window }) {
       gamepadName,
       controllerNav: serverMode !== 'off' && controllerNav,
       hostTouchHelpers,
+      hostTabletMode,
+      forceTabletMode,
       setDevicePref,
       setAccountPref,
+      setForceTabletMode,
       setControllerNav,
     }),
-    [profile, source, serverMode, devicePref, accountPref, touchFirst, gamepad, gamepadName, controllerNav, hostTouchHelpers, setDevicePref, setAccountPref, setControllerNav],
+    [profile, source, serverMode, devicePref, accountPref, touchFirst, gamepad, gamepadName, controllerNav, hostTouchHelpers, hostTabletMode, forceTabletMode, setDevicePref, setAccountPref, setForceTabletMode, setControllerNav],
   );
   return <UiProfileCtx.Provider value={value}>{children}</UiProfileCtx.Provider>;
 }

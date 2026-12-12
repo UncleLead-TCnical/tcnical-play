@@ -17,7 +17,7 @@
 
     Endpoints:
         GET  /health
-        POST /session/prepare     { sessionId, username, displayName }
+        POST /session/prepare     { sessionId, username, displayName, inputProfile?, tabletMode? }
         POST /session/teardown    { sessionId, username }
         POST /sunshine/pair       { sessionId, pin, clientName }
         POST /sunshine/unpair     { sessionId, mode, clientUuid, clientName }
@@ -70,7 +70,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.3'
+$AgentVersion = '1.2.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -688,6 +688,7 @@ function Read-TcnUsers {
             lastSessionId  = Get-TcnSetting $v 'lastSessionId' $null
             lastPreparedAt = [string](Get-TcnSetting $v 'lastPreparedAt' '')
             lastTeardownAt = [string](Get-TcnSetting $v 'lastTeardownAt' '')
+            tabletMode     = [bool](Get-TcnSetting $v 'tabletMode' $false)
         }
     }
     return $users
@@ -1008,6 +1009,200 @@ function Update-TcnPendingInputProfiles {
     }
 }
 
+# -----------------------------------------------------------------------------
+# Forced Windows tablet mode (agent 1.2, docs/TABLET_HANDHELD.md)
+# -----------------------------------------------------------------------------
+# Windows 10 has a real Tablet Mode: per user, ImmersiveShell TabletMode=1 and
+# SignInMode=1 (use tablet mode at sign-in).
+# Windows 11 (build 22000+) removed it. The nearest equivalent is the slate
+# posture, HKLM ...\PriorityControl ConvertibleSlateMode=0, which Windows 11
+# only acts on for touch-capable convertibles, plus touch settings it honours on
+# any PC: touch-optimised taskbar (ExpandableTaskbar), item check boxes
+# (AutoCheckSelect) and the touch keyboard auto-invoke and taskbar button.
+# The machine value is saved before the first change and restored at teardown,
+# at the next prepare without tablet mode, or at agent start-up when no player
+# is signed in. Per-user values are removed at teardown, before the log-off.
+# Nothing here throws: tablet mode must never break /session/prepare.
+$script:Win11Build = 22000
+$script:SlateKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl'
+$script:PendingTabletModes = @{}
+
+function Get-TcnWindowsBuild {
+    return [int][Environment]::OSVersion.Version.Build
+}
+
+function Get-TcnTabletModeStateFile {
+    return (Join-Path $script:InstallDir 'tablet-mode.state.json')
+}
+
+# Values written into the player's hive (HKU\<SID>) for forced tablet mode.
+function Get-TcnTabletModeUserValues {
+    param([int]$Build)
+    $adv = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    $values = @(
+        @{ Key = $script:TabletTipSubKey; Name = 'EnableDesktopModeAutoInvoke'; Value = 1 },
+        @{ Key = $script:TabletTipSubKey; Name = 'TipbandDesiredVisibility'; Value = 1 }
+    )
+    if ($Build -ge $script:Win11Build) {
+        $values += @{ Key = $adv; Name = 'ExpandableTaskbar'; Value = 1 }
+        $values += @{ Key = $adv; Name = 'AutoCheckSelect'; Value = 1 }
+    } else {
+        $shell = 'Software\Microsoft\Windows\CurrentVersion\ImmersiveShell'
+        $values += @{ Key = $shell; Name = 'TabletMode'; Value = 1 }
+        $values += @{ Key = $shell; Name = 'SignInMode'; Value = 1 }
+    }
+    return $values
+}
+
+# $true when written or removed, $false when the player's hive is not loaded.
+function Set-TcnTabletModeUserValues {
+    param([string]$UserName, [bool]$Enable)
+    $sid = Get-TcnUserSid $UserName
+    if (-not $sid) { return $false }
+    $hive = 'Registry::HKEY_USERS\' + $sid
+    if (-not (Test-Path -LiteralPath $hive)) { return $false }
+    foreach ($v in (Get-TcnTabletModeUserValues (Get-TcnWindowsBuild))) {
+        $key = $hive + '\' + $v.Key
+        if ($Enable) {
+            if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
+            $null = New-ItemProperty -LiteralPath $key -Name $v.Name -PropertyType DWord -Value $v.Value -Force
+        } elseif (Test-Path -LiteralPath $key) {
+            Remove-ItemProperty -LiteralPath $key -Name $v.Name -ErrorAction SilentlyContinue
+        }
+    }
+    return $true
+}
+
+function Read-TcnTabletModeState {
+    $f = Get-TcnTabletModeStateFile
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    try { return ([IO.File]::ReadAllText($f) | ConvertFrom-Json) } catch { return $null }
+}
+
+# Enable: save the current ConvertibleSlateMode once, then set 0 (slate).
+# Disable: put the saved value back (or delete the value if there was none).
+function Set-TcnSlateMode {
+    param([bool]$Enable)
+    $r = [ordered]@{ changed = $false; value = $null; error = $null }
+    try {
+        $state = Read-TcnTabletModeState
+        $props = Get-ItemProperty -LiteralPath $script:SlateKey -ErrorAction SilentlyContinue
+        $cur = $null
+        if ($props -and ($props.PSObject.Properties.Name -contains 'ConvertibleSlateMode')) { $cur = [int]$props.ConvertibleSlateMode }
+        if ($Enable) {
+            if (-not $state) {
+                Write-TcnJsonFile -Path (Get-TcnTabletModeStateFile) -Object ([ordered]@{
+                    convertibleSlateMode = $cur
+                    savedAt              = ConvertTo-TcnIsoTime (Get-Date)
+                })
+            }
+            if ($cur -ne 0) {
+                $null = New-ItemProperty -LiteralPath $script:SlateKey -Name 'ConvertibleSlateMode' -PropertyType DWord -Value 0 -Force
+                $r.changed = $true
+            }
+            $r.value = 0
+        } elseif ($state) {
+            $orig = $state.convertibleSlateMode
+            if ($null -eq $orig) {
+                Remove-ItemProperty -LiteralPath $script:SlateKey -Name 'ConvertibleSlateMode' -ErrorAction SilentlyContinue
+            } elseif ($cur -ne [int]$orig) {
+                $null = New-ItemProperty -LiteralPath $script:SlateKey -Name 'ConvertibleSlateMode' -PropertyType DWord -Value ([int]$orig) -Force
+                $r.changed = $true
+            }
+            Remove-Item -LiteralPath (Get-TcnTabletModeStateFile) -Force -ErrorAction SilentlyContinue
+            $r.value = $orig
+        } else {
+            $r.value = $cur
+        }
+    } catch {
+        $r.error = $_.Exception.Message
+        Write-TcnLog 'warn' ('ConvertibleSlateMode change failed: {0}' -f $r.error)
+    }
+    return $r
+}
+
+function Get-TcnTabletModeWarnings {
+    param([int]$Build)
+    $w = @()
+    if ($Build -ge $script:Win11Build) {
+        $w += 'Windows 11 has no Tablet Mode switch: the slate posture is set and touch settings (touch keyboard, touch taskbar, item check boxes) are applied for the player.'
+        try {
+            $chassis = @((Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes)
+            $desktop = @(3, 4, 5, 6, 7, 15, 16, 35)
+            if (@($chassis | Where-Object { $desktop -contains [int]$_ }).Count -gt 0) {
+                $w += 'This PC reports a desktop chassis, so Windows 11 keeps the desktop taskbar layout; the touch settings still apply.'
+            }
+        } catch { }
+    } else {
+        $w += 'Windows 10 tablet mode is set for the player at sign-in (SignInMode); a shell that is already running may need a sign-out to switch.'
+    }
+    return $w
+}
+
+# Called by /session/prepare BEFORE the console switch, so the player's shell
+# starts with the slate posture. Never throws.
+function Set-TcnPlayerTabletMode {
+    param([string]$UserName, $SessionId)
+    $build = Get-TcnWindowsBuild
+    $result = [ordered]@{
+        requested = $true
+        os        = $(if ($build -ge $script:Win11Build) { 'windows11' } else { 'windows10' })
+        build     = $build
+        applied   = $false
+        deferred  = $false
+        slateMode = $null
+        warnings  = @(Get-TcnTabletModeWarnings $build)
+        error     = $null
+    }
+    $result.slateMode = Set-TcnSlateMode -Enable $true
+    try {
+        if (Set-TcnTabletModeUserValues -UserName $UserName -Enable $true) {
+            $result.applied = $true
+            $script:PendingTabletModes.Remove($UserName)
+        } else {
+            $result.deferred = $true
+            $script:PendingTabletModes[$UserName] = [ordered]@{ SessionId = $SessionId; Until = (Get-Date).AddMinutes(10) }
+        }
+    } catch {
+        $result.error = $_.Exception.Message
+    }
+    Write-TcnLog 'info' ("Tablet mode for '{0}' (session {1}, {2} build {3}): applied={4} deferred={5} slate={6}{7}." -f $UserName, $SessionId, $result.os, $build, $result.applied, $result.deferred, $result.slateMode.value, $(if ($result.error) { ' error=' + $result.error } else { '' }))
+    return $result
+}
+
+# Called from Invoke-TcnTick: write per-user values once the player signed in.
+function Update-TcnPendingTabletModes {
+    foreach ($name in @($script:PendingTabletModes.Keys)) {
+        $p = $script:PendingTabletModes[$name]
+        if ((Get-Date) -gt $p.Until) {
+            $script:PendingTabletModes.Remove($name)
+            Write-TcnLog 'warn' ("Tablet mode for '{0}' dropped: the player did not sign in within 10 minutes." -f $name)
+            continue
+        }
+        try {
+            if (Set-TcnTabletModeUserValues -UserName $name -Enable $true) {
+                $script:PendingTabletModes.Remove($name)
+                Write-TcnLog 'info' ("Tablet mode applied for '{0}' (session {1}) after sign-in." -f $name, $p.SessionId)
+            }
+        } catch {
+            $script:PendingTabletModes.Remove($name)
+            Write-TcnLog 'warn' ("Tablet mode for '{0}' failed: {1}" -f $name, $_.Exception.Message)
+        }
+    }
+}
+
+# Teardown (player still signed in) or a prepare without tablet mode.
+function Reset-TcnTabletMode {
+    param([string]$UserName, [bool]$WasForced)
+    $script:PendingTabletModes.Remove($UserName)
+    $r = [ordered]@{ userValuesRemoved = $false; slateMode = $null }
+    if ($WasForced) {
+        try { $r.userValuesRemoved = Set-TcnTabletModeUserValues -UserName $UserName -Enable $false } catch { Write-TcnLog 'warn' ("Could not remove tablet mode values for '{0}': {1}" -f $UserName, $_.Exception.Message) }
+    }
+    if (Read-TcnTabletModeState) { $r.slateMode = Set-TcnSlateMode -Enable $false }
+    return $r
+}
+
 function Invoke-TcnSessionPrepare {
     param($Body)
     $username = Assert-TcnUsername (Get-TcnField $Body 'username')
@@ -1057,8 +1252,19 @@ function Invoke-TcnSessionPrepare {
         lastSessionId  = $sessionId
         lastPreparedAt = $now
         lastTeardownAt = $(if ($entry) { $entry.lastTeardownAt } else { '' })
+        tabletMode     = [bool](Get-TcnField $Body 'tabletMode')
     }
     Write-TcnUsers $users
+
+    # Optional (agent 1.2+): forced Windows tablet mode. The machine part goes
+    # first so the player's shell starts with it; a prepare without it puts a
+    # value left by an earlier session back.
+    $tabletResult = $null
+    if ([bool](Get-TcnField $Body 'tabletMode')) {
+        $tabletResult = Set-TcnPlayerTabletMode -UserName $username -SessionId $sessionId
+    } elseif (Read-TcnTabletModeState) {
+        $null = Reset-TcnTabletMode -UserName $username -WasForced ([bool]($entry -and $entry.tabletMode))
+    }
 
     $switch = Switch-TcnConsoleUser -UserName $username -Password $password -Users $users
 
@@ -1072,6 +1278,9 @@ function Invoke-TcnSessionPrepare {
             Write-TcnLog 'warn' ("Ignoring unknown inputProfile '{0}' for session {1}." -f $requestedProfile, $sessionId)
         }
     }
+    if ($tabletResult -and $tabletResult.applied) {
+        try { $null = Set-TcnTabletModeUserValues -UserName $username -Enable $true } catch { }
+    }
 
     return [ordered]@{
         ok           = $true
@@ -1080,6 +1289,7 @@ function Invoke-TcnSessionPrepare {
         switched     = [bool]$switch.switched
         activeUser   = $(if ($switch.activeUser) { $switch.activeUser } else { $null })
         inputProfile = $inputResult
+        tabletMode   = $tabletResult
     }
 }
 
@@ -1097,6 +1307,9 @@ function Invoke-TcnSessionTeardown {
     $null = Restore-TcnAdminAutoLogon
     $script:PendingAutoLogonRestore = $null
     $script:PendingInputProfiles.Remove($username)
+    # Before the log-off: the player's hive is only loaded while signed in.
+    $tabletReset = Reset-TcnTabletMode -UserName $username -WasForced ([bool]$users[$username].tabletMode)
+    $users[$username].tabletMode = $false
 
     $loggedOff = $false
     foreach ($s in @([TcnNative.Wts]::Sessions() | Where-Object { $_.UserName -ieq $username })) {
@@ -1118,7 +1331,7 @@ function Invoke-TcnSessionTeardown {
     $users[$username].lastTeardownAt = ConvertTo-TcnIsoTime (Get-Date)
     Write-TcnUsers $users
     Write-TcnLog 'info' ("Teardown of '{0}' for session {1}: loggedOff={2}." -f $username, $sessionId, $loggedOff)
-    return [ordered]@{ ok = $true; loggedOff = $loggedOff }
+    return [ordered]@{ ok = $true; loggedOff = $loggedOff; tabletModeReset = $tabletReset }
 }
 
 # -----------------------------------------------------------------------------
@@ -1480,7 +1693,7 @@ function Invoke-TcnHealth {
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
-        capabilities    = @('input-profile')
+        capabilities    = @('input-profile', 'tablet-mode')
     }
 }
 
@@ -1649,6 +1862,9 @@ function Invoke-TcnTick {
 
     # 4. Input profiles waiting for the player's sign-in (tablet & handheld mode).
     if ($script:PendingInputProfiles.Count -gt 0) { Update-TcnPendingInputProfiles }
+
+    # 5. Forced tablet mode waiting for the player's sign-in.
+    if ($script:PendingTabletModes.Count -gt 0) { Update-TcnPendingTabletModes }
 }
 
 function Start-TcnAgent {
@@ -1666,6 +1882,16 @@ function Start-TcnAgent {
 
         $script:BootTime = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
         if (((Get-Date) - $script:BootTime).TotalSeconds -lt 600) { Start-TcnAdminLockWindow 180 }
+
+        # A crash or reboot between prepare and teardown can leave the slate
+        # posture on; put it back when no managed player holds the console.
+        if (Read-TcnTabletModeState) {
+            $console = Get-TcnConsoleUser
+            if (-not (Read-TcnUsers).ContainsKey([string]$console.UserName)) {
+                $r = Set-TcnSlateMode -Enable $false
+                Write-TcnLog 'info' ('Restored ConvertibleSlateMode={0} left by an earlier tablet-mode session.' -f $r.value)
+            }
+        }
 
         $listener = New-Object Net.HttpListener
         $listener.Prefixes.Add($script:Prefix)

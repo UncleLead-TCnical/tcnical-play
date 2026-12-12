@@ -243,6 +243,14 @@ function ActiveSession({ session, onChange, onEnded }) {
                 </dd>
               </>
             ) : null}
+            {session.forceTabletMode ? (
+              <>
+                <dt>Windows mode</dt>
+                <dd>
+                  <span className="tag">tablet mode forced</span>
+                </dd>
+              </>
+            ) : null}
           </dl>
 
           <ol className="steps">

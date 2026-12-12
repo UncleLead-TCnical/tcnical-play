@@ -112,6 +112,7 @@ export class SessionService {
       sunshinePaired: Boolean(s.sunshine_paired_at),
       windowsUsername: owner ? s.windows_username ?? u?.windows_username ?? null : null,
       inputProfile: s.input_profile ?? null,
+      forceTabletMode: s.tablet_mode === 1,
       revocation: viewer?.role === 'admin'
         ? {
             firewallRevokedAt: s.firewall_revoked_at,
@@ -167,7 +168,7 @@ export class SessionService {
    * Start the session for a booking. Returns immediately with status
    * 'provisioning'; the result arrives via SSE (or `whenProvisioned(id)`).
    */
-  async start({ bookingId, user, clientProfile }) {
+  async start({ bookingId, user, clientProfile, forceTabletMode }) {
     const booking = this.bookings.getOrThrow(bookingId);
     if (booking.user_id !== user.id && user.role !== 'admin') throw forbidden('This is not your booking.');
     const owner = booking.user_id === user.id ? user : this.users.getOrThrow(booking.user_id);
@@ -187,6 +188,10 @@ export class SessionService {
     if (!pc.enabled) throw conflict('PC_DISABLED', `${pc.name} is disabled.`);
     hostPlatformFor(this.platforms, pc).assertSessionsSupported(pc);
     const inputProfile = this.config.TABLET_HANDHELD_MODE === 'off' ? null : normalizeInputProfile(clientProfile);
+    // Forced Windows tablet mode: the request overrides the owner's account preference;
+    // NULL when host changes are off on this server (nothing will be sent).
+    const hostChanges = this.config.HOST_TOUCH_HELPERS && this.config.TABLET_HANDHELD_MODE !== 'off';
+    const tabletMode = hostChanges ? ((forceTabletMode ?? Boolean(owner.force_tablet_mode)) ? 1 : 0) : null;
 
     await this.registry.guard('beforeSessionStart', {
       user: toUserSnapshot(owner),
@@ -206,10 +211,10 @@ export class SessionService {
       const id = Number(
         this.db
           .prepare(
-            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, windows_username, input_profile, created_at, updated_at)
-             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, windows_username, input_profile, tablet_mode, created_at, updated_at)
+             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, owner.windows_username, inputProfile, now, now).lastInsertRowid,
+          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, owner.windows_username, inputProfile, tabletMode, now, now).lastInsertRowid,
       );
       const peerName = `tcnical-s${id}-${pc.slug}`.slice(0, 64);
       this.db
@@ -224,7 +229,7 @@ export class SessionService {
       actorUserId: user.id,
       targetType: 'session',
       targetId: sessionId,
-      details: { bookingId: booking.id, pcId: pc.id, peerIp: this.get(sessionId).wg_peer_ip, inputProfile },
+      details: { bookingId: booking.id, pcId: pc.id, peerIp: this.get(sessionId).wg_peer_ip, inputProfile, tabletMode: tabletMode === 1 },
     });
     await this.pcs.refreshStatus(pc.id, 'session_provisioning');
 
@@ -243,13 +248,13 @@ export class SessionService {
   }
 
   /** Create an instant booking and start it ("Connect Now"). */
-  async connectNow({ user, pcId, durationMinutes, clientProfile }) {
+  async connectNow({ user, pcId, durationMinutes, clientProfile, forceTabletMode }) {
     if (!user.windows_display_name) {
       throw conflict('NEEDS_DISPLAY_NAME', 'Choose the name for your Windows account before your first session.');
     }
     const booking = await this.bookings.createInstant({ user, pcId, durationMinutes });
     try {
-      return { booking: this.bookings.dto(booking.id, user), session: await this.start({ bookingId: booking.id, user, clientProfile }) };
+      return { booking: this.bookings.dto(booking.id, user), session: await this.start({ bookingId: booking.id, user, clientProfile, forceTabletMode }) };
     } catch (err) {
       await this.bookings.cancel(booking.id, user, { reason: 'session_start_refused' }).catch(() => undefined);
       throw err;
@@ -303,13 +308,14 @@ export class SessionService {
         sessionId,
         username: user.windows_username,
         displayName: user.windows_display_name,
-        ...hostPlatformFor(this.platforms, pc).prepareFields({ inputProfile: s.input_profile }),
+        ...hostPlatformFor(this.platforms, pc).prepareFields({ inputProfile: s.input_profile, tabletMode: s.tablet_mode === 1 }),
       });
       this.#touch(sessionId, { windows_username: prep.username ?? user.windows_username });
       step('agent_prepared', {
         username: prep.username ?? user.windows_username,
         created: Boolean(prep.created),
         ...(prep.inputProfile ? { inputProfile: prep.inputProfile } : {}),
+        ...(prep.tabletMode ? { tabletMode: prep.tabletMode } : {}),
       });
 
       // 6. Live. The booking may have been shortened/ended while we worked.

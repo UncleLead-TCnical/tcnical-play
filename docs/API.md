@@ -29,7 +29,7 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 |--------|------|--------------|--------|
 | GET | `/api/health` | – (public) | `{ ok, service, version, uptimeSeconds, db }` |
 | GET | `/api/me` | – | `{ user, csrfToken, needsDisplayName, pendingApproval, app: { name, url, timezone, booking: {...}, sessionWarningMinutes, tabletHandheld: { mode, hostTouchHelpers } } }`; `user.uiProfile` is `auto`, `standard` or `tablet` |
-| PUT | `/api/me/preferences` | `{ uiProfile: "auto"\|"standard"\|"tablet" }` | `{ user }`: account-wide tablet & handheld preference (a device-local choice in the browser still wins) |
+| PUT | `/api/me/preferences` | `{ uiProfile?: "auto"\|"standard"\|"tablet", forceTabletMode?: boolean }` (at least one) | `{ user }`: account-wide tablet & handheld preference (a device-local choice in the browser still wins); `forceTabletMode` asks the gaming PC to force Windows tablet mode for the user's next sessions (only acted on when `app.tabletHandheld.hostTabletMode` is true) |
 | PUT | `/api/me/display-name` | `{ displayName }` | first-launch Windows display name; allocates `windowsUsername` once (`<name>`, `<name>2`, ...; must match `^[a-z][a-z0-9]{0,19}$`, the agent's rule) |
 | GET | `/api/notifications?unread=1` | – | `{ notifications }` |
 | POST | `/api/notifications/read` | `{ ids? }` (omit = all) | `{ updated }` |
@@ -41,8 +41,8 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | POST | `/api/bookings` | `{ pcId, startsAt, endsAt, note? }` | `201 { booking }`; `409 BOOKING_OVERLAP / USER_BUSY / TOO_MANY_BOOKINGS / QUOTA_DAILY / QUOTA_WEEKLY`, `400 UNALIGNED / TOO_SHORT / TOO_LONG / IN_PAST / TOO_FAR` |
 | DELETE | `/api/bookings/:id` | – | cancel (owner before start; admin anytime) |
 | GET | `/api/sessions/current` | – | `{ sessions }` live sessions of the caller |
-| POST | `/api/sessions` | `{ bookingId, clientProfile? }` | `202 { session }` status `provisioning`; progress via SSE |
-| POST | `/api/sessions/connect-now` | `{ pcId, minutes, clientProfile? }` | `202 { booking, session }` instant booking + session. `clientProfile` (`standard`\|`tablet`) is recorded as `session.inputProfile` |
+| POST | `/api/sessions` | `{ bookingId, clientProfile?, forceTabletMode? }` | `202 { session }` status `provisioning`; progress via SSE |
+| POST | `/api/sessions/connect-now` | `{ pcId, minutes, clientProfile?, forceTabletMode? }` | `202 { booking, session }` instant booking + session. `clientProfile` (`standard`\|`tablet`) is recorded as `session.inputProfile`; `forceTabletMode` overrides the account preference for this session and is recorded as `session.forceTabletMode` (always `false` unless `HOST_TOUCH_HELPERS=true`) |
 | GET | `/api/sessions/:id` | – | `{ session: { status, endsAt, secondsLeft, peerIp, pc, configAvailable, sunshinePaired, windowsUsername, … } }` |
 | GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
@@ -117,9 +117,9 @@ otherwise `AGENT_SHARED_SECRET`.
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"` |
-| POST | `/session/prepare` | `{ sessionId, username, displayName, inputProfile }` | `{ ok, username, created, inputProfile }`: `New-LocalUser -FullName displayName`, member of `Users`. `inputProfile` (optional, agent 1.1+, sent only with `HOST_TOUCH_HELPERS=true`): `"tablet"` turns on the touch keyboard helpers for the player, `"standard"` removes them; the response echoes `{ requested, applied, deferred, error }` and never fails the prepare |
-| POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff }` |
+| GET | `/health` | – | `{ ok, hostname, version, uptimeSeconds, sunshine: { running, version }, activeUser, idleSeconds, pendingShutdown, capabilities }`; `capabilities` (agent 1.1+) lists optional features, e.g. `"input-profile"`, `"tablet-mode"` (agent 1.2+) |
+| POST | `/session/prepare` | `{ sessionId, username, displayName, inputProfile?, tabletMode? }` | `{ ok, username, created, inputProfile, tabletMode }`: `New-LocalUser -FullName displayName`, member of `Users`. `inputProfile` (optional, agent 1.1+, sent only with `HOST_TOUCH_HELPERS=true`): `"tablet"` turns on the touch keyboard helpers for the player, `"standard"` removes them; the response echoes `{ requested, applied, deferred, error }` and never fails the prepare. `tabletMode: true` (optional, agent 1.2+, same switch) forces Windows tablet mode for the session; the response has `{ requested, os, build, applied, deferred, slateMode: { changed, value, error }, warnings[], error }` and never fails the prepare (AGENT.md) |
+| POST | `/session/teardown` | `{ sessionId, username }` | `{ ok, loggedOff, tabletModeReset }`; `tabletModeReset` (agent 1.2+) says whether forced tablet mode was undone |
 | POST | `/sunshine/pair` | `{ sessionId, pin, clientName, peerAddress, pairingId }` | `{ ok, clientUuid }`. `peerAddress` (agent 1.1.1+) is the session's WireGuard address: on Sunshine 2026.x the PIN goes to the pending Moonlight request from that address (`GET /api/pin`, posted with its `pairing_id`); `pairingId` (optional) picks one explicitly. Errors: HTTP 400 `PIN_REJECTED` (wrong/expired PIN), 409 `NO_PENDING_PAIRING`, `PAIRING_NOT_FOUND`, `MULTIPLE_PENDING_PAIRINGS`, `PAIRING_TIMEOUT` (Sunshine took the PIN but Moonlight did not finish the handshake within 30 s) |
 | POST | `/sunshine/unpair` | `{ sessionId, mode: "session-client"\|"all", clientUuid, clientName }` | `{ ok, removed }` |
 | POST | `/sunshine/close-app` | `{ sessionId }` | `{ ok }` |

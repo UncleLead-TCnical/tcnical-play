@@ -69,7 +69,7 @@ logs off accounts it does not own.
 ## Input profiles (agent 1.1)
 
 Part of [tablet & handheld mode](TABLET_HANDHELD.md). `GET /health` reports
-`capabilities: ["input-profile"]`; agent 1.0 reports none, and the portal
+`capabilities: ["input-profile"]` (1.2 adds `"tablet-mode"`); agent 1.0 reports none, and the portal
 keeps working with it unchanged.
 
 `/session/prepare` accepts an optional `inputProfile` (`standard` or
@@ -91,6 +91,44 @@ handled on the agent's tick: the profile waits as pending for up to
 which: `inputProfile: { requested, applied, deferred, error }`. A failure
 never fails the session; Moonlight and the stream are unaffected either way.
 Teardown drops any pending profile; the player account is disabled anyway.
+
+## Forced tablet mode (agent 1.2)
+
+`GET /health` adds the capability `tablet-mode`. `/session/prepare` accepts
+`tabletMode: true` when the player turned on *Force Windows tablet mode on
+the gaming PC* (account preference, or per session); the portal sends it
+only with `HOST_TOUCH_HELPERS=true` and never sends `false`.
+
+| Windows | Per player (`HKU\<SID>`) | Machine (`HKLM`) |
+|---------|---------------------------|------------------|
+| 10 (build < 22000) | `...\ImmersiveShell` `TabletMode=1`, `SignInMode=1` (tablet mode at sign-in) + touch keyboard values | `PriorityControl\ConvertibleSlateMode=0` |
+| 11 (build 22000+) | `...\Explorer\Advanced` `ExpandableTaskbar=1` (touch-optimised taskbar), `AutoCheckSelect=1` (item check boxes) + touch keyboard values | `PriorityControl\ConvertibleSlateMode=0` (slate posture) |
+
+Windows 11 has **no Tablet Mode**. It shows its tablet posture (collapsed
+taskbar, touch spacing) only on touch-capable convertibles, so on a desktop
+PC such as PC1 the slate value changes nothing visible and the player gets
+the touch settings only. The response carries this as `warnings` (it also
+names a desktop chassis). Windows 10 `SignInMode` takes effect at sign-in;
+the values are written before the console switch where possible.
+
+Order and safety:
+
+- The slate value is written **before** the console switches to the player,
+  so the player's shell starts with it. The original value (or "absent") is
+  saved once in `C:\ProgramData\TcnicalAgent\tablet-mode.state.json`.
+- Per-player values follow the input-profile rules: written when the hive is
+  loaded, otherwise pending for up to 10 minutes and applied on the tick;
+  they are written after the input profile so `standard` cannot undo them.
+- Teardown removes the per-player values while the player is still signed
+  in, then restores the saved slate value and deletes the state file. A
+  prepare without `tabletMode`, and agent start-up with no managed player on
+  the console, also restore a value left by a crash or reboot.
+- Nothing here throws: a missing key or access error is reported in the
+  response (`error`, `slateMode.error`) and the session goes ahead.
+
+`users.json` records `tabletMode` per player so teardown knows what to undo
+after an agent restart. Tests: `agent\tests\tablet-mode.tests.ps1` (any
+Windows PC, no admin; uses a throw-away `HKCU` key, never the real one).
 
 ## Sunshine
 

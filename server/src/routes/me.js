@@ -28,7 +28,12 @@ export default async function meRoutes(app, { config, services, registry }) {
         },
         sessionWarningMinutes: config.SESSION_WARNING_MINUTES,
         // Tablet & handheld mode (docs/TABLET_HANDHELD.md).
-        tabletHandheld: { mode: config.TABLET_HANDHELD_MODE, hostTouchHelpers: config.HOST_TOUCH_HELPERS },
+        // hostTabletMode: the "Force Windows tablet mode" toggle can take effect.
+        tabletHandheld: {
+          mode: config.TABLET_HANDHELD_MODE,
+          hostTouchHelpers: config.HOST_TOUCH_HELPERS,
+          hostTabletMode: Boolean(config.HOST_TOUCH_HELPERS && config.TABLET_HANDHELD_MODE !== 'off'),
+        },
       },
     };
   });
@@ -40,8 +45,16 @@ export default async function meRoutes(app, { config, services, registry }) {
 
   // Account-wide UI preferences (the browser may still override per device).
   app.put('/me/preferences', { preHandler: requireApproved }, async (request) => {
-    const { uiProfile } = parse(z.object({ uiProfile: z.enum(UI_PROFILES) }), request.body);
-    return { user: users.setUiProfile(request.user.id, uiProfile) };
+    const { uiProfile, forceTabletMode } = parse(
+      z
+        .object({ uiProfile: z.enum(UI_PROFILES).optional(), forceTabletMode: z.boolean().optional() })
+        .refine((b) => b.uiProfile !== undefined || b.forceTabletMode !== undefined, { message: 'Send uiProfile and/or forceTabletMode.' }),
+      request.body,
+    );
+    let user = null;
+    if (uiProfile !== undefined) user = users.setUiProfile(request.user.id, uiProfile);
+    if (forceTabletMode !== undefined) user = users.setForceTabletMode(request.user.id, forceTabletMode);
+    return { user };
   });
 
   app.get('/notifications', { preHandler: requireUser }, async (request) => {
