@@ -39,7 +39,7 @@ SelfTest` re-checks on the PC.
 
 | Account | Role |
 |---------|------|
-| `ptadmin` (configurable) | Local administrator and "parking" account. Winlogon auto-logs it on (`AutoAdminLogon`, `ForceAutoLogon`; password in the LSA secret `DefaultPassword`, never in the registry) and `\tcnical\TcnicalLockAdmin` locks it 3 s later. Idle PCs therefore show the lock screen. |
+| `ptadmin` (configurable) | Local administrator and "parking" account. Winlogon auto-logs it on (`AutoAdminLogon`, `ForceAutoLogon`; password in the LSA secret `DefaultPassword`, never in the registry) and `\tcnical\TcnicalLockAdmin` locks it 3 s later. Idle PCs therefore show the lock screen. `ForceAutoLogon` would unlock that lock straight away, so the agent clears it before locking the parking session and sets it again before every console logoff (agent 1.1.3; older agents re-locked every 10 s for 3 minutes after boot and teardown, then left the session unlocked). |
 | players (`alex`, ...) | Standard local users (group `Users` only) created on first launch with the display name chosen in the portal. Random 24-character password generated and kept by the agent; the portal never sends or sees passwords. Disabled between sessions (`session.disableUsersBetweenSessions`). |
 
 `/session/prepare` (portal timeout 30 s):
