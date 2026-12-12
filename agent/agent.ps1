@@ -32,6 +32,9 @@
           password lives in the LSA secret DefaultPassword, never in the registry)
           and the logon task \tcnical\TcnicalLockAdmin locks it straight away, so
           the console normally shows the lock screen with a session behind it.
+          ForceAutoLogon makes Winlogon unlock a locked session again at once,
+          so the agent clears it while the parking session sits locked and sets
+          it again (Set-TcnAutoLogon) before every console logoff.
         * /session/prepare creates or refreshes the player's standard local
           account (member of Users only, random password known only to this
           agent), points auto-logon at that account and logs the console session
@@ -67,7 +70,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.2'
+$AgentVersion = '1.1.3'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -708,6 +711,8 @@ $script:WinlogonKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlog
 $script:PendingAutoLogonRestore = $null
 $script:LockAdminUntil = [datetime]::MinValue
 $script:LastLockAttempt = [datetime]::MinValue
+$script:LockAttempts = 0
+$script:MaxLockAttempts = 3
 
 function Assert-TcnUsername {
     param($Value)
@@ -827,8 +832,29 @@ function Test-TcnConsoleLocked {
     return ($null -ne $ui)
 }
 
+function Start-TcnAdminLockWindow {
+    param([int]$Seconds)
+    $script:LockAdminUntil = (Get-Date).AddSeconds($Seconds)
+    $script:LockAttempts = 0
+}
+
+function Clear-TcnForceAutoLogon {
+    # With ForceAutoLogon=1 Winlogon re-authenticates the auto-logon account as
+    # soon as its session is locked (lock screen flashes, session unlocked
+    # again). The parking session is already signed in, so the flag is not
+    # needed until the next console logoff; Set-TcnAutoLogon sets it again then.
+    try {
+        if ([string](Get-ItemProperty -Path $script:WinlogonKey -ErrorAction Stop).ForceAutoLogon -ne '0') {
+            Set-ItemProperty -Path $script:WinlogonKey -Name 'ForceAutoLogon' -Value '0' -Type String
+        }
+    } catch {
+        Write-TcnLog 'warn' ('Could not clear ForceAutoLogon: {0}' -f $_.Exception.Message)
+    }
+}
+
 function Request-TcnAdminLock {
     # Runs rundll32 user32.dll,LockWorkStation inside the admin's own session.
+    Clear-TcnForceAutoLogon
     try {
         Start-ScheduledTask -TaskPath $script:LockTaskPath -TaskName $script:LockTaskName -ErrorAction Stop
         return $true
@@ -1083,7 +1109,7 @@ function Invoke-TcnSessionTeardown {
             if ($left.Count -eq 0) { break }
             Start-Sleep -Milliseconds 500
         }
-        $script:LockAdminUntil = (Get-Date).AddSeconds(120)
+        Start-TcnAdminLockWindow 120
     }
 
     if ($script:DisableBetweenSessions) {
@@ -1608,8 +1634,14 @@ function Invoke-TcnTick {
         if (($console.UserName -ieq $script:AdminUser) -and ((Get-Date) - $script:LastLockAttempt).TotalSeconds -ge 10) {
             if (Test-TcnConsoleLocked $console.SessionId) {
                 $script:LockAdminUntil = [datetime]::MinValue
+            } elseif ($script:LockAttempts -ge $script:MaxLockAttempts) {
+                # Something unlocks it again at once: stop instead of flashing the
+                # lock screen every 10 s until the window ends.
+                Write-TcnLog 'warn' ('Admin console session is still unlocked after {0} lock requests; giving up until the next boot or teardown.' -f $script:LockAttempts)
+                $script:LockAdminUntil = [datetime]::MinValue
             } else {
                 $script:LastLockAttempt = Get-Date
+                $script:LockAttempts++
                 if (Request-TcnAdminLock) { Write-TcnLog 'info' 'Requested lock of the admin console session.' }
             }
         }
@@ -1633,7 +1665,7 @@ function Start-TcnAgent {
         try { Protect-TcnConfigFile } catch { Write-TcnLog 'warn' ('Could not encrypt config secrets: {0}' -f $_.Exception.Message) }
 
         $script:BootTime = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
-        if (((Get-Date) - $script:BootTime).TotalSeconds -lt 600) { $script:LockAdminUntil = (Get-Date).AddSeconds(180) }
+        if (((Get-Date) - $script:BootTime).TotalSeconds -lt 600) { Start-TcnAdminLockWindow 180 }
 
         $listener = New-Object Net.HttpListener
         $listener.Prefixes.Add($script:Prefix)
