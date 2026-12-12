@@ -3,6 +3,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useEventsHub } from '../AppContext.jsx';
+import { queryCache } from './queryCache.js';
 
 /**
  * Run an async loader and keep { data, error, loading }. `reload()` reruns it
@@ -10,9 +11,12 @@ import { useEventsHub } from '../AppContext.jsx';
  * @template T
  * @param {(signal: AbortSignal) => Promise<T>} loader
  * @param {any[]} deps
+ * @param {{ cacheKey?: string }} [opts] cacheKey: show the last result for this key at once, then refresh
  */
-export function useAsync(loader, deps = []) {
-  const [state, setState] = useState({ data: undefined, error: null, loading: true });
+export function useAsync(loader, deps = [], { cacheKey } = {}) {
+  const [state, setState] = useState(() => ({ data: queryCache.get(cacheKey), error: null, loading: true }));
+  const keyRef = useRef(cacheKey);
+  keyRef.current = cacheKey;
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
   const ctrlRef = useRef(null);
@@ -21,10 +25,15 @@ export function useAsync(loader, deps = []) {
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
-    setState((s) => ({ ...s, loading: true }));
+    const key = keyRef.current;
+    const at = queryCache.epoch();
+    setState((s) => ({ ...s, data: queryCache.get(key) ?? s.data, loading: true }));
     try {
-      const data = await loaderRef.current(ctrl.signal);
-      if (!ctrl.signal.aborted) setState({ data, error: null, loading: false });
+      const data = await queryCache.fetch(key, () => loaderRef.current(ctrl.signal));
+      if (!ctrl.signal.aborted) {
+        queryCache.set(key, data, at);
+        setState({ data, error: null, loading: false });
+      }
     } catch (error) {
       if (error?.name === 'AbortError' || ctrl.signal.aborted) return;
       setState((s) => ({ ...s, error, loading: false }));
@@ -38,7 +47,11 @@ export function useAsync(loader, deps = []) {
   }, deps);
 
   const setData = useCallback((updater) => {
-    setState((s) => ({ ...s, data: typeof updater === 'function' ? updater(s.data) : updater }));
+    setState((s) => {
+      const data = typeof updater === 'function' ? updater(s.data) : updater;
+      queryCache.set(keyRef.current, data);
+      return { ...s, data };
+    });
   }, []);
 
   return { ...state, reload: run, setData };

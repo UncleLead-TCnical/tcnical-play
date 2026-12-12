@@ -32,7 +32,7 @@ export default function Calendar() {
   // Re-anchor when the time zone arrives / changes.
   useEffect(() => setAnchor(startOfDay(Date.now(), tz)), [tz]);
 
-  const pcsQ = useAsync((signal) => api.get('/api/pcs', { signal }).then((d) => d.pcs), [api]);
+  const pcsQ = useAsync((signal) => api.get('/api/pcs', { signal }).then((d) => d.pcs), [api], { cacheKey: 'pcs' });
   const pcs = useMemo(() => pcsQ.data ?? [], [pcsQ.data]);
   useEffect(() => {
     if (!weekPcId && pcs.length) setWeekPcId(pcs[0].id);
@@ -60,6 +60,7 @@ export default function Calendar() {
       return api.get(`/api/bookings?${params}`, { signal }).then((d) => d.bookings ?? []);
     },
     [range.from, range.to, view, weekPcId],
+    { cacheKey: `bookings:${range.from}:${range.to}:${view === 'week' ? weekPcId : 'all'}` },
   );
   const reload = useDebounced(bookingsQ.reload, 250);
   useEvent(['bookings', 'session', 'fleet'], () => reload());

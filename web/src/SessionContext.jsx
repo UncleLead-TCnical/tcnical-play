@@ -5,6 +5,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
+import { queryCache } from './lib/queryCache.js';
 
 const SessionCtx = createContext(null);
 
@@ -25,7 +26,7 @@ export function SessionProvider({ children }) {
 
   const reload = useCallback(async () => {
     try {
-      const data = await api.get('/api/sessions/current');
+      const data = await queryCache.fetch('sessions', () => api.get('/api/sessions/current'));
       setSessions(data.sessions ?? []);
     } catch {
       /* keep what we have */
