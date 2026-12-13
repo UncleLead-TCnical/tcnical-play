@@ -212,3 +212,34 @@ test('peer pool CIDR cover is the nine blocks documented for Proxy ARP', () => {
   assert.equal(blocks.length, 9);
   for (const b of blocks) assert.ok(networkMd.includes(b.replace('10.10.50.', '.')) || networkMd.includes(b), `${b} listed in NETWORK.md`);
 });
+
+test('Sunshine app provisioning: Xbox and launchers are safe to start, documented and installed', () => {
+  const block = agentPs.match(/\$script:AppCatalog = @\(([\s\S]*?)\r?\n\)/)?.[1];
+  assert.ok(block, 'app catalog missing');
+  const apps = block.split(/@\{ Id = /).slice(1).map((chunk) => ({
+    id: chunk.match(/^'([a-z]+)'/)[1],
+    name: chunk.match(/Name = '([^']+)'/)[1],
+    kind: chunk.match(/Kind = '([^']+)'/)[1],
+    same: chunk.match(/Same = '([^']+)'/)[1],
+    kill: chunk.match(/Kill = @\(([^)]*)\)/)?.[1] ?? '',
+  }));
+  for (const id of ['xbox', 'playnite', 'retroarch', 'epic']) assert.ok(apps.some((a) => a.id === id), id);
+  assert.equal(new Set(apps.map((a) => a.id)).size, apps.length);
+  const agentMd = read('docs/AGENT.md');
+  for (const a of apps) {
+    assert.ok(agentMd.includes(a.name), `${a.name} listed in docs/AGENT.md`);
+    // detached programs are not tracked by Sunshine, so quitting must close them
+    if (a.kind !== 'app') assert.match(a.kill, /\.exe'/, `${a.id} needs Kill`);
+  }
+  const same = (id) => new RegExp(apps.find((a) => a.id === id).same, 'i');
+  // the same launcher is recognised, a single game started through it is not
+  assert.match('explorer.exe shell:AppsFolder\\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App', same('xbox'));
+  assert.match('xbox://', same('xbox'));
+  assert.match('"C:\\Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe"', same('epic'));
+  assert.doesNotMatch('com.epicgames.launcher://apps/abc?action=launch&silent=true', same('epic'));
+  assert.match('"C:\\RetroArch-Win64\\retroarch.exe" -f', same('retroarch'));
+  assert.doesNotMatch('C:\\RetroArch-Win64\\retroarch.exe -L core.dll game.rom', same('retroarch'));
+  assert.doesNotMatch('C:\\Playnite\\Playnite.DesktopApp.exe --start 1234', same('playnite'));
+  assert.ok(installPs.includes("Invoke-TcnAgentMode 'SyncApps'"), 'installer provisions the apps');
+  assert.deepEqual(JSON.parse(read('agent/agent.config.example.json')).apps, { enabled: true, exclude: [], paths: {} });
+});

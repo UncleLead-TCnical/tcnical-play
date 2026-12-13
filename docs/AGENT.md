@@ -4,7 +4,7 @@ Files in `agent/`, installed to `C:\ProgramData\TcnicalAgent` on each gaming PC:
 
 | File | Purpose |
 |------|---------|
-| `agent.ps1` | The agent: HMAC-signed HTTP listener on TCP 47800, run as SYSTEM by the scheduled task `\tcnical\TcnicalAgent`. Also `-Mode SelfTest`, `ConfigureAdminAutoLogon`, `ClearAutoLogon`, `ProtectConfig`. |
+| `agent.ps1` | The agent: HMAC-signed HTTP listener on TCP 47800, run as SYSTEM by the scheduled task `\tcnical\TcnicalAgent`. Also `-Mode SelfTest`, `ConfigureAdminAutoLogon`, `ClearAutoLogon`, `ProtectConfig`, `SyncApps`, `PreviewApps`. |
 | `agent.config.example.json` | Template with `YOUR_*` placeholders. The installer turns it into `agent.config.json` and encrypts every secret with DPAPI (`dpapi:...`, LocalMachine scope). |
 | `users.example.json` | Shape of `users.json`, which the agent writes itself: one entry per player account it created, with its generated password (DPAPI). |
 | `setup-firewall.ps1` | Windows Defender Firewall lock-down and persistent peer-pool routes (NETWORK.md 3.4, 5.6). |
@@ -165,6 +165,74 @@ self-signed certificate is accepted only on loopback, or pinned with
 - Sunshine unreachable or wrong credentials: HTTP 502 (`SUNSHINE_UNREACHABLE`,
   `SUNSHINE_AUTH_FAILED`), so the portal falls back to calling Sunshine
   directly when `SUNSHINE_REVOKE_VIA=agent-then-direct`.
+
+## Sunshine apps (agent 1.4)
+
+Moonlight shows one tile per entry in Sunshine's app list. A fresh Sunshine has
+*Desktop* and *Steam Big Picture*; the agent adds the launchers it finds on the
+PC, through Sunshine's own API (`GET`/`POST`/`DELETE /api/apps`).
+
+| Tile | Id | Found at | Started |
+|------|----|----------|---------|
+| Xbox | `xbox` | Store package `Microsoft.GamingApp` | detached |
+| Playnite | `playnite` | `Playnite` in Program Files or `C:\` (fullscreen mode) | tracked |
+| RetroArch | `retroarch` | `C:\RetroArch-Win64`, `C:\RetroArch` or Program Files | tracked |
+| Epic Games Launcher | `epic` | Program Files | detached |
+| GOG Galaxy | `gog` | Program Files | detached |
+| EA app | `ea` | Program Files | detached |
+| Ubisoft Connect | `ubisoft` | Program Files | detached |
+
+**Tracked** works like Steam Big Picture: closing the program ends the stream,
+and quitting in Moonlight closes the program. **Detached** is for programs that
+hand over to a running copy, restart after an update or hide in the tray.
+Sunshine would take that for "closed" and end the stream. Xbox needs it because
+Windows starts Store apps outside Sunshine's control. Closing a detached
+launcher leaves the desktop on screen; quitting in Moonlight closes the launcher
+(`taskkill`) and the games it started itself. Games from the Xbox app are started
+by Windows and keep running until the player disconnects and is signed out.
+
+When it runs: in `install-agent.ps1`, and once after each agent start as soon as
+nobody is playing. Saving an app resets Sunshine's running app, so the agent
+never does it while a player is signed in or a stream is open.
+
+What it leaves alone:
+
+- *Desktop*, *Steam Big Picture* and every entry you made. If one of yours already
+  starts the same launcher or has its name, no second one is added.
+- An entry you edited in Sunshine: it is yours from then on.
+- An entry you deleted: it is not added again. To get it back, remove its id from
+  `C:\ProgramData\TcnicalAgent\sunshine-apps.json` and run `SyncApps`.
+
+Its own untouched entries follow the PC: updated when the path changes, removed
+when the launcher is uninstalled. Tiles show the program's own icon, made on the
+PC in `app-images\`.
+
+Settings in `agent.config.json` (kept when the installer runs again):
+
+```json
+"apps": { "enabled": true, "exclude": ["ubisoft"], "paths": { "playnite": "D:\\Playnite\\Playnite.FullscreenApp.exe" } }
+```
+
+`-SkipApps` on the installer sets `enabled` to `false`. `-Uninstall` leaves the
+entries in Sunshine.
+
+```powershell
+& C:\ProgramData\TcnicalAgent\agent.ps1 -Mode PreviewApps   # shows the plan, changes nothing
+& C:\ProgramData\TcnicalAgent\agent.ps1 -Mode SyncApps      # applies it; refused while somebody plays
+```
+
+Good to know:
+
+- **Install launchers for all users.** Every player has their own Windows
+  account. Playnite's installer defaults to the current user's profile, which
+  other players cannot open: choose `C:\Program Files\Playnite`. `PreviewApps`
+  says so when it finds such a copy.
+- Each player signs in to Xbox, Epic and the others once, in their own account.
+- Players are standard users. A launcher that wants to update itself may ask for
+  an administrator; update it from `ptadmin`.
+
+Tests: `agent\tests\sunshine-apps.tests.ps1` (any Windows PC, no admin, Sunshine
+is a stub).
 
 ## Power
 
