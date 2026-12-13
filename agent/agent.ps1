@@ -55,6 +55,10 @@
     ClearAutoLogon           switch Winlogon auto-logon off and delete the secret
     ProtectConfig            encrypt plain-text secrets in agent.config.json and
                              users.json with DPAPI (LocalMachine)
+    SyncApps                 add installed launchers (Xbox, Playnite, RetroArch,
+                             Epic, ...) to Sunshine's app list; refused while
+                             somebody is playing
+    PreviewApps              show what SyncApps would do; changes nothing
 
 .PARAMETER ConfigPath
     Path of agent.config.json. Default: next to this script.
@@ -66,13 +70,13 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Run', 'SelfTest', 'ConfigureAdminAutoLogon', 'ClearAutoLogon', 'ProtectConfig')]
+    [ValidateSet('Run', 'SelfTest', 'ConfigureAdminAutoLogon', 'ClearAutoLogon', 'ProtectConfig', 'SyncApps', 'PreviewApps')]
     [string]$Mode = 'Run',
     [string]$ConfigPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.3.0'
+$AgentVersion = '1.4.1'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -147,6 +151,22 @@ namespace TcnNative
         public string Domain;
         public int State;
         public string WinStation;
+    }
+
+    public static class Icons
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern bool DestroyIcon(IntPtr icon);
+
+        public static IntPtr Extract(string file, int size)
+        {
+            IntPtr[] icons = new IntPtr[1];
+            uint n = PrivateExtractIcons(file, 0, size, size, icons, new uint[1], 1, 0);
+            return (n == 1) ? icons[0] : IntPtr.Zero;
+        }
     }
 
     public static class Sig
@@ -622,6 +642,14 @@ function Initialize-TcnConfig {
     $script:DisableBetweenSessions = [bool](Get-TcnSetting $cfg 'session.disableUsersBetweenSessions' $true)
     $script:ManagedDescription = [string](Get-TcnSetting $cfg 'session.managedDescription' 'tcnical Play player (managed)')
     if ($script:ManagedDescription.Length -gt 48) { $script:ManagedDescription = $script:ManagedDescription.Substring(0, 48) }
+
+    $script:AppsEnabled = [bool](Get-TcnSetting $cfg 'apps.enabled' $true)
+    $script:AppExclude = @(@(Get-TcnSetting $cfg 'apps.exclude' @()) | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    $script:AppPaths = Get-TcnSetting $cfg 'apps.paths' $null
+    $script:AppXboxMode = [bool](Get-TcnSetting $cfg 'apps.xboxMode' $true)
+    $script:XboxModeExe = Join-Path $env:ProgramFiles 'TcnicalPlay\TcnXboxMode.exe'
+    $script:AppStateFile = Join-Path $script:InstallDir 'sunshine-apps.json'
+    $script:AppImageDir = Join-Path $script:InstallDir 'app-images'
 
     $script:MaxPowerDelay = [int](Get-TcnSetting $cfg 'power.maxDelaySeconds' 86400)
     $script:ShowPowerNotice = [bool](Get-TcnSetting $cfg 'power.showNotice' $true)
@@ -1647,6 +1675,475 @@ function Invoke-TcnSunshineCloseApp {
 }
 
 # -----------------------------------------------------------------------------
+# Sunshine apps (agent 1.4): one-tap Moonlight entries for installed launchers
+# -----------------------------------------------------------------------------
+# Kind:
+#   app       Sunshine starts and tracks the program ("cmd"). Closing it in the
+#             stream ends the stream; quitting in Moonlight closes it.
+#   launcher  Started "detached", because these programs hand over to a copy that
+#             is already running, restart themselves after an update or hide in the
+#             tray. A tracked start would end the stream at that moment. The undo
+#             command closes them when the app is quit in Moonlight.
+#   store     Like launcher, for a Store app started through explorer.exe, whose
+#             exit code and process say nothing about the app.
+# Same: an existing entry whose command matches starts the same program, so no
+# second one is added. Anchored at the end: entries for single games stay apart.
+$script:AppCatalog = @(
+    @{ Id = 'xbox'; Name = 'Xbox'; Kind = 'store'; Aliases = @('Xbox App')
+       Package = 'Microsoft.GamingApp'; AppId = 'Microsoft.Xbox.App'
+       Kill = @('XboxPcApp.exe', 'XboxPcAppCE.exe', 'XboxPcAppFT.exe', 'XboxPcTray.exe'); Same = 'Microsoft\.GamingApp_[^!]+![^\s"]+"?\s*$|TcnXboxMode\.exe|^"?xbox:/*"?\s*$' },
+    @{ Id = 'playnite'; Name = 'Playnite'; Kind = 'app'; Aliases = @('Playnite Fullscreen'); Arguments = ''
+       Paths = @('%ProgramFiles%\Playnite\Playnite.FullscreenApp.exe', '%ProgramFiles(x86)%\Playnite\Playnite.FullscreenApp.exe', '%SystemDrive%\Playnite\Playnite.FullscreenApp.exe')
+       PerUser = 'AppData\Local\Playnite\Playnite.FullscreenApp.exe'
+       Same = 'Playnite\.(FullscreenApp|DesktopApp)\.exe"?(\s+--startfullscreen)?\s*$' },
+    @{ Id = 'retroarch'; Name = 'RetroArch'; Kind = 'app'; Aliases = @(); Arguments = '-f'
+       Paths = @('%SystemDrive%\RetroArch-Win64\retroarch.exe', '%SystemDrive%\RetroArch\retroarch.exe', '%ProgramFiles%\RetroArch\retroarch.exe', '%ProgramFiles%\RetroArch-Win64\retroarch.exe')
+       PerUser = 'AppData\Roaming\RetroArch\retroarch.exe'
+       Same = 'retroarch\.exe"?(\s+(-f|--fullscreen))?\s*$' },
+    @{ Id = 'epic'; Name = 'Epic Games Launcher'; Kind = 'launcher'; Aliases = @('Epic Games', 'Epic')
+       Paths = @('%ProgramFiles(x86)%\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe', '%ProgramFiles%\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe', '%ProgramFiles(x86)%\Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe')
+       Kill = @('EpicGamesLauncher.exe'); Same = 'EpicGamesLauncher\.exe"?\s*$|^"?com\.epicgames\.launcher:/*"?\s*$' },
+    @{ Id = 'gog'; Name = 'GOG Galaxy'; Kind = 'launcher'; Aliases = @('GOG')
+       Paths = @('%ProgramFiles(x86)%\GOG Galaxy\GalaxyClient.exe', '%ProgramFiles%\GOG Galaxy\GalaxyClient.exe')
+       Kill = @('GalaxyClient.exe'); Same = 'GalaxyClient\.exe"?\s*$' },
+    @{ Id = 'ea'; Name = 'EA app'; Kind = 'launcher'; Aliases = @('EA', 'EA Desktop')
+       Paths = @('%ProgramFiles%\Electronic Arts\EA Desktop\EA Desktop\EALauncher.exe')
+       Kill = @('EADesktop.exe', 'EALauncher.exe'); Same = '(EALauncher|EADesktop)\.exe"?\s*$' },
+    @{ Id = 'ubisoft'; Name = 'Ubisoft Connect'; Kind = 'launcher'; Aliases = @('Ubisoft')
+       Paths = @('%ProgramFiles(x86)%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe', '%ProgramFiles%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe')
+       Kill = @('UbisoftConnect.exe', 'upc.exe'); Same = 'UbisoftConnect\.exe"?\s*$' }
+)
+
+# Xbox mode (Windows 11 gaming full screen experience) for the Xbox tile. Built on
+# the PC by Install-TcnXboxModeHelper, started by Sunshine as the player:
+#   on   make Xbox the player's home app, enter Xbox mode; if Windows refuses or
+#        has no Xbox mode, open the normal Xbox app
+#   off  back to the desktop, at most 5 s (Sunshine waits for it)
+# Only the player's own registry values change. API: gamingexperience.h (SDK 26100).
+# Log: %LOCALAPPDATA%\TcnicalPlay\xbox-mode.log
+$script:XboxModeVersion = '1.0.0.0'
+$script:XboxModeSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("tcnical Play Xbox mode")]
+[assembly: AssemblyFileVersion("@VERSION@")]
+
+static class TcnXboxMode
+{
+    const string Api = "api-ms-win-gaming-experience-l1-1-0.dll";
+    const string Aumid = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App";
+    const string ConfigKey = @"Software\Microsoft\Windows\CurrentVersion\GamingConfiguration";
+
+    [DllImport(Api, ExactSpelling = true)] static extern int IsGamingFullScreenExperienceSupported();
+    [DllImport(Api, ExactSpelling = true)] static extern int IsGamingFullScreenExperienceActive();
+    [DllImport(Api, ExactSpelling = true)] static extern int CanSetGamingFullScreenExperience();
+    [DllImport(Api, ExactSpelling = true)] static extern int SetGamingFullScreenExperience(int active);
+
+    static string logFile;
+
+    static void Log(string text)
+    {
+        try { File.AppendAllText(logFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + text + "\r\n"); } catch (Exception) { }
+    }
+
+    static bool Ask(Func<int> call)
+    {
+        try { return call() != 0; } catch (Exception) { return false; }
+    }
+
+    static bool WaitFor(Func<bool> test, int ms)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        while (!test())
+        {
+            if (clock.ElapsedMilliseconds >= ms) return false;
+            Thread.Sleep(200);
+        }
+        return true;
+    }
+
+    // The call can sit behind a Windows prompt, so never wait for it without a limit.
+    static void Switch(int on, int ms)
+    {
+        Thread t = new Thread(delegate()
+        {
+            try { Log("switch " + on + " -> 0x" + SetGamingFullScreenExperience(on).ToString("X8")); }
+            catch (Exception e) { Log("switch " + on + " failed: " + e.Message); }
+        });
+        t.IsBackground = true;
+        t.Start();
+        if (!t.Join(ms)) Log("switch " + on + " still waiting after " + ms + " ms");
+    }
+
+    static void SkipPrompt(params string[] names)
+    {
+        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ConfigKey + @"\SystemDialogResults"))
+        {
+            foreach (string n in names) k.SetValue(n, 1, RegistryValueKind.DWord);
+        }
+    }
+
+    static void OpenApp()
+    {
+        Log("opening the Xbox app");
+        Process.Start("explorer.exe", @"shell:AppsFolder\" + Aumid);
+    }
+
+    static bool AppRunning()
+    {
+        return Process.GetProcessesByName("XboxPcApp").Length > 0;
+    }
+
+    static void On()
+    {
+        if (!Ask(IsGamingFullScreenExperienceSupported)) { Log("this Windows has no Xbox mode"); OpenApp(); return; }
+        if (!Ask(IsGamingFullScreenExperienceActive))
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ConfigKey))
+            {
+                string home = k.GetValue("GamingHomeApp") as string;
+                if (String.IsNullOrEmpty(home)) { k.SetValue("GamingHomeApp", Aumid); Log("home app set to Xbox"); }
+                else Log("home app: " + home);
+            }
+            SkipPrompt("EnterGamingPostureConfirmation_NoReboot");
+            Log("can set: " + WaitFor(delegate() { return Ask(CanSetGamingFullScreenExperience); }, 5000));
+            Switch(1, 15000);
+        }
+        bool active = WaitFor(delegate() { return Ask(IsGamingFullScreenExperienceActive); }, 10000);
+        Log("active: " + active);
+        // Windows opens the home app itself.
+        if (!active || !WaitFor(AppRunning, 10000)) OpenApp();
+    }
+
+    static void Off()
+    {
+        if (!Ask(IsGamingFullScreenExperienceActive)) return;
+        SkipPrompt("ExitGamingPostureConfirmation", "ExitGamingPostureConfirmation_Minimal");
+        Switch(0, 3000);
+        Log("left: " + WaitFor(delegate() { return !Ask(IsGamingFullScreenExperienceActive); }, 2000));
+    }
+
+    static int Main(string[] args)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TcnicalPlay");
+            Directory.CreateDirectory(dir);
+            logFile = Path.Combine(dir, "xbox-mode.log");
+            string mode = args.Length > 0 ? args[0] : "";
+            if (mode == "on") { try { File.Delete(logFile); } catch (Exception) { } On(); }
+            else if (mode == "off") Off();
+            else return 2;
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Log("failed: " + e.Message);
+            if (args.Length > 0 && args[0] == "on") { try { OpenApp(); } catch (Exception) { } }
+            return 1;
+        }
+    }
+}
+'@
+
+# Into Program Files: players can start it but not replace it, and the agent's own
+# folder is closed to them. Returns the path, or '' (then the tile opens the app).
+function Install-TcnXboxModeHelper {
+    $path = $script:XboxModeExe
+    try {
+        if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path).VersionInfo.FileVersion -eq $script:XboxModeVersion)) { return $path }
+        $dir = Split-Path -Parent $path
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $new = Join-Path $dir 'TcnXboxMode.new.exe'
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+        Add-Type -TypeDefinition $script:XboxModeSource.Replace('@VERSION@', $script:XboxModeVersion) -OutputAssembly $new -OutputType WindowsApplication
+        Move-Item -LiteralPath $new -Destination $path -Force
+        return $path
+    } catch {
+        Write-TcnLog 'warn' ('Xbox mode helper not built, the Xbox tile opens the normal app: {0}' -f $_.Exception.Message)
+        return ''
+    }
+}
+
+# Order-independent text form, to tell an untouched entry from an edited one.
+# Sunshine sorts the keys when it saves.
+function ConvertTo-TcnCanonical {
+    param($Value)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [string]) { return ('"' + $Value.Replace('\', '\\').Replace('"', '\"') + '"') }
+    if ($Value -is [bool]) { return $Value.ToString().ToLowerInvariant() }
+    if ($Value -is [Collections.IDictionary]) {
+        $pairs = foreach ($k in @($Value.Keys | Sort-Object)) { '"{0}":{1}' -f $k, (ConvertTo-TcnCanonical $Value[$k]) }
+        return ('{' + (@($pairs) -join ',') + '}')
+    }
+    if ($Value -is [Collections.IEnumerable]) {
+        $items = foreach ($v in $Value) { ConvertTo-TcnCanonical $v }
+        return ('[' + (@($items) -join ',') + ']')
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $pairs = foreach ($p in @($Value.PSObject.Properties | Sort-Object -Property Name)) { '"{0}":{1}' -f $p.Name, (ConvertTo-TcnCanonical $p.Value) }
+        return ('{' + (@($pairs) -join ',') + '}')
+    }
+    return [string]$Value
+}
+
+function Read-TcnAppxInfo {
+    param([string]$InstallLocation, [string]$AppId)
+    $info = @{ AppId = $AppId; Executable = ''; Icon = '' }
+    $xml = New-Object Xml.XmlDocument
+    $xml.Load((Join-Path $InstallLocation 'AppxManifest.xml'))
+    $apps = @($xml.SelectNodes("//*[local-name()='Application']"))
+    $app = $apps | Where-Object { $_.GetAttribute('Id') -eq $AppId } | Select-Object -First 1
+    if (-not $app) { $app = $apps | Select-Object -First 1 }
+    if (-not $app) { return $info }
+    $info.AppId = $app.GetAttribute('Id')
+    $exe = $app.GetAttribute('Executable')
+    if ($exe) { $info.Executable = $exe.Split('\')[-1] }
+    $visual = $app.SelectSingleNode("*[local-name()='VisualElements']")
+    $logo = if ($visual) { $visual.GetAttribute('Square150x150Logo') } else { '' }
+    if ($logo) {
+        $file = Join-Path $InstallLocation $logo
+        # Assets\Logo.png is stored as Logo.scale-200.png and so on.
+        $icon = Get-ChildItem -Path (Join-Path (Split-Path -Parent $file) ([IO.Path]::GetFileNameWithoutExtension($file) + '*.png')) -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'contrast|altform' } | Sort-Object -Property Length | Select-Object -Last 1
+        if ($icon) { $info.Icon = $icon.FullName }
+    }
+    return $info
+}
+
+# State: installed, absent, or unknown (could not be checked: change nothing).
+function Find-TcnApp {
+    param($Def)
+    $r = @{ State = 'absent'; Path = ''; Target = ''; Icon = ''; Kill = @($Def.Kill | Where-Object { $_ }); Note = '' }
+    if ($Def.Kind -eq 'store') {
+        try {
+            $pkg = @(Get-AppxPackage -AllUsers -Name $Def.Package -ErrorAction Stop) | Sort-Object -Property { [version]$_.Version } | Select-Object -Last 1
+        } catch {
+            $r.State = 'unknown'; $r.Note = 'Store packages could not be read: ' + $_.Exception.Message
+            return $r
+        }
+        if (-not $pkg) { return $r }
+        $info = @{ AppId = $Def.AppId; Executable = ''; Icon = '' }
+        try { $info = Read-TcnAppxInfo -InstallLocation $pkg.InstallLocation -AppId $Def.AppId } catch { $r.Note = 'app manifest not readable, using defaults' }
+        $r.State = 'installed'
+        $r.Target = 'shell:AppsFolder\{0}!{1}' -f $pkg.PackageFamilyName, $info.AppId
+        $r.Icon = $info.Icon
+        if ($info.Executable -like 'Xbox*.exe' -and $r.Kill -notcontains $info.Executable) { $r.Kill += $info.Executable }
+        return $r
+    }
+    $candidates = @($Def.Paths)
+    $override = [string](Get-TcnSetting $script:AppPaths $Def.Id '')
+    if ($override) { $candidates = @($override) }
+    foreach ($c in $candidates) {
+        $full = [Environment]::ExpandEnvironmentVariables($c)
+        if (Test-Path -LiteralPath $full -PathType Leaf) { $r.State = 'installed'; $r.Path = $full; return $r }
+    }
+    if ($Def.PerUser -and -not $override) {
+        $own = Get-ChildItem -Path (Join-Path $env:SystemDrive ('\Users\*\' + $Def.PerUser)) -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($own) { $r.Note = 'installed in one Windows profile only, other players cannot start it; install it for all users' }
+    }
+    return $r
+}
+
+function New-TcnAppEntry {
+    param($Def, $Found, [string]$Image, [string]$XboxMode = '')
+    $e = [ordered]@{ name = $Def.Name }
+    if ($Image) { $e['image-path'] = $Image }
+    if ($Def.Kind -eq 'app') {
+        $e['cmd'] = ('"{0}" {1}' -f $Found.Path, $Def.Arguments).Trim()
+        $e['working-dir'] = Split-Path -Parent $Found.Path
+        $e['auto-detach'] = $true
+        $e['wait-all'] = $true
+        return $e
+    }
+    $useMode = ($Def.Id -eq 'xbox' -and $XboxMode)
+    $start = if ($useMode) { '"{0}" on' -f $XboxMode } elseif ($Def.Kind -eq 'store') { 'explorer.exe ' + $Found.Target } else { '"{0}"' -f $Found.Path }
+    $e['detached'] = @($start)
+    $names = @($Found.Kill | ForEach-Object { '/IM ' + $_ }) -join ' '
+    $undo = @([ordered]@{ do = ''; undo = ('taskkill.exe /F /T ' + $names) })
+    # Sunshine runs undo commands last to first: leave Xbox mode, then close the app.
+    if ($useMode) { $undo += [ordered]@{ do = ''; undo = ('"{0}" off' -f $XboxMode) } }
+    $e['prep-cmd'] = $undo
+    return $e
+}
+
+# 600x800 tile for Moonlight: the program's own icon and its name. Returns '' on
+# any failure; Sunshine then shows its default box.
+function New-TcnAppImage {
+    param($Def, $Found, [string]$Path)
+    if (Test-Path -LiteralPath $Path) { return $Path }
+    $bmp = $null; $g = $null; $icon = $null; $handle = [IntPtr]::Zero
+    try {
+        Add-Type -AssemblyName System.Drawing
+        if ($Found.Icon) {
+            $icon = New-Object Drawing.Bitmap($Found.Icon)
+        } elseif ($Found.Path) {
+            $handle = [TcnNative.Icons]::Extract($Found.Path, 256)
+            if ($handle -ne [IntPtr]::Zero) { $icon = ([Drawing.Icon]::FromHandle($handle)).ToBitmap() }
+        }
+        if (-not $icon) { return '' }
+        $bmp = New-Object Drawing.Bitmap(600, 800)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAlias
+        $g.Clear([Drawing.Color]::FromArgb(24, 27, 34))
+        $g.DrawImage($icon, (New-Object Drawing.Rectangle(172, 200, 256, 256)))
+        $font = New-Object Drawing.Font('Segoe UI', 38, [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
+        $fmt = New-Object Drawing.StringFormat
+        $fmt.Alignment = [Drawing.StringAlignment]::Center
+        $g.DrawString($Def.Name, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF(30, 540, 540, 120)), $fmt)
+        $dir = Split-Path -Parent $Path
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $bmp.Save($Path + '.tmp', [Drawing.Imaging.ImageFormat]::Png)
+        Move-Item -LiteralPath ($Path + '.tmp') -Destination $Path -Force
+        return $Path
+    } catch {
+        Write-TcnLog 'warn' ('No tile for {0}: {1}' -f $Def.Name, $_.Exception.Message)
+        return ''
+    } finally {
+        if ($g) { $g.Dispose() }
+        if ($bmp) { $bmp.Dispose() }
+        if ($icon) { $icon.Dispose() }
+        if ($handle -ne [IntPtr]::Zero) { $null = [TcnNative.Icons]::DestroyIcon($handle) }
+    }
+}
+
+function Get-TcnSunshineApps {
+    $r = Invoke-TcnSunshine -Method 'GET' -Path '/api/apps'
+    # An empty list is fine, a missing one is not.
+    $prop = if ($r.Data) { $r.Data.PSObject.Properties['apps'] } else { $null }
+    if ($r.Status -ne 200 -or $null -eq $prop) { throw (New-TcnError 502 'SUNSHINE_ERROR' ('GET /api/apps returned HTTP {0} without an app list.' -f $r.Status)) }
+    return , @($prop.Value | Where-Object { $_ })
+}
+
+# Entries this agent wrote: id -> canonical text. An entry that no longer matches
+# was edited by somebody and is theirs from then on.
+function Read-TcnAppState {
+    $map = @{}
+    if (Test-Path -LiteralPath $script:AppStateFile) {
+        $raw = [IO.File]::ReadAllText($script:AppStateFile) | ConvertFrom-Json
+        $apps = Get-TcnField $raw 'apps'
+        if ($apps) { foreach ($p in @($apps.PSObject.Properties)) { $map[$p.Name] = [string]$p.Value } }
+    }
+    return $map
+}
+
+function Find-TcnAppIndex {
+    param([object[]]$Apps, [string]$Canonical)
+    for ($i = 0; $i -lt $Apps.Count; $i++) { if ((ConvertTo-TcnCanonical $Apps[$i]) -ceq $Canonical) { return $i } }
+    return -1
+}
+
+function Find-TcnSameApp {
+    param($Def, [object[]]$Apps)
+    $names = @($Def.Name) + @($Def.Aliases)
+    foreach ($a in $Apps) {
+        if ($names -contains [string](Get-TcnField $a 'name')) { return $a }
+        foreach ($c in (@(Get-TcnField $a 'cmd') + @(Get-TcnField $a 'detached'))) {
+            if ($c -and ([string]$c -match $Def.Same)) { return $a }
+        }
+    }
+    return $null
+}
+
+# What to do for one launcher. Action: add, update, remove, forget or none.
+function Get-TcnAppDecision {
+    param($Def, $Found, $Entry, [object[]]$Apps, [string]$Recorded, [bool]$Excluded)
+    if ($Found.State -eq 'unknown') { return @{ Action = 'none'; Reason = $Found.Note } }
+    $ours = ($Recorded -and (Find-TcnAppIndex -Apps $Apps -Canonical $Recorded) -ge 0)
+    if ($Excluded -or $Found.State -eq 'absent') {
+        $why = if ($Excluded) { 'excluded in agent.config.json' } elseif ($Found.Note) { $Found.Note } else { 'not installed' }
+        if ($ours) { return @{ Action = 'remove'; Reason = $why } }
+        if ($Recorded) { return @{ Action = 'forget'; Reason = $why } }
+        return @{ Action = 'none'; Reason = $why }
+    }
+    if ($ours) {
+        if ((ConvertTo-TcnCanonical $Entry) -ceq $Recorded) { return @{ Action = 'none'; Reason = 'up to date' } }
+        return @{ Action = 'update'; Reason = 'definition changed' }
+    }
+    $same = Find-TcnSameApp -Def $Def -Apps $Apps
+    if ($same) { return @{ Action = 'none'; Reason = ("kept your own entry '{0}'" -f (Get-TcnField $same 'name')) } }
+    if ($Recorded) { return @{ Action = 'none'; Reason = 'deleted in Sunshine, not added again' } }
+    return @{ Action = 'add'; Reason = 'installed' }
+}
+
+# Saving an app makes Sunshine reload its list and forget the running app, so
+# never while somebody plays. Sunshine binds these UDP ports only while streaming.
+function Test-TcnAppsBusy {
+    if ($script:PendingAutoLogonRestore) { return $true }
+    $user = [string](Get-TcnConsoleUser).UserName
+    if ($user -and (Read-TcnUsers).ContainsKey($user)) { return $true }
+    $ports = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { @(47998, 47999, 48000) -contains [int]$_.LocalPort })
+    return ($ports.Count -gt 0)
+}
+
+function Invoke-TcnAppSync {
+    param([switch]$Preview)
+    $state = Read-TcnAppState
+    $results = @()
+    foreach ($def in $script:AppCatalog) {
+        $excluded = ($script:AppExclude -contains $def.Id)
+        $found = Find-TcnApp $def
+        $image = Join-Path $script:AppImageDir ($def.Id + '.png')
+        if (-not $Preview -and -not $excluded -and $found.State -eq 'installed') { $image = New-TcnAppImage -Def $def -Found $found -Path $image }
+        # A tile that could not be made must not look like a change in the preview.
+        if ($Preview -and $state[$def.Id] -and -not (Test-Path -LiteralPath $image)) { $image = '' }
+        $entry = $null
+        if ($found.State -eq 'installed') { 
+            $mode = ''
+            if ($def.Id -eq 'xbox' -and $script:AppXboxMode) { $mode = if ($Preview) { $script:XboxModeExe } else { Install-TcnXboxModeHelper } }
+            $entry = New-TcnAppEntry -Def $def -Found $found -Image $image -XboxMode $mode
+        }
+        $apps = Get-TcnSunshineApps
+        $recorded = [string]$state[$def.Id]
+        $d = Get-TcnAppDecision -Def $def -Found $found -Entry $entry -Apps $apps -Recorded $recorded -Excluded $excluded
+        $results += New-Object PSObject -Property @{ id = $def.Id; name = $def.Name; action = $d.Action; reason = $d.Reason }
+        if ($Preview -or $d.Action -eq 'none') { continue }
+
+        if ($d.Action -ne 'forget') {
+            if (Test-TcnAppsBusy) { throw (New-TcnError 409 'SUNSHINE_BUSY' 'Somebody is playing; the app list was not changed.') }
+            $index = -1
+            if ($recorded) { $index = Find-TcnAppIndex -Apps $apps -Canonical $recorded }
+            if ($d.Action -eq 'remove') {
+                $r = Invoke-TcnSunshine -Method 'DELETE' -Path ('/api/apps/{0}' -f $index)
+            } else {
+                $body = [ordered]@{ index = $index }
+                foreach ($k in @($entry.Keys)) { $body[$k] = $entry[$k] }
+                $r = Invoke-TcnSunshine -Method 'POST' -Path '/api/apps' -Body $body
+            }
+            if (-not (Test-TcnSunshineStatusTrue $r)) { throw (New-TcnError 502 'SUNSHINE_ERROR' ('Sunshine refused to {0} {1} (HTTP {2}).' -f $d.Action, $def.Name, $r.Status)) }
+        }
+        if ($d.Action -eq 'add' -or $d.Action -eq 'update') { $state[$def.Id] = ConvertTo-TcnCanonical $entry } else { $state.Remove($def.Id) }
+        Write-TcnJsonFile -Path $script:AppStateFile -Object ([ordered]@{ apps = $state })
+        Write-TcnLog 'info' ('Sunshine app {0}: {1} ({2}).' -f $def.Name, $d.Action, $d.Reason)
+    }
+    return , $results
+}
+
+# Runs on the tick: once after the agent starts, as soon as nobody is playing.
+$script:AppSyncAt = $null
+$script:AppSyncAttempts = 0
+function Update-TcnAppsWhenIdle {
+    if (-not $script:AppSyncAt -or (Get-Date) -lt $script:AppSyncAt) { return }
+    $script:AppSyncAt = (Get-Date).AddSeconds(60)
+    if (Test-TcnAppsBusy) { return }
+    $script:AppSyncAttempts++
+    try {
+        $null = Invoke-TcnAppSync
+        $script:AppSyncAt = $null
+    } catch {
+        if ($script:AppSyncAttempts -ge 10) { $script:AppSyncAt = $null }
+        Write-TcnLog 'warn' ('Sunshine app sync failed (attempt {0} of 10): {1}' -f $script:AppSyncAttempts, $_.Exception.Message)
+    }
+}
+
+# -----------------------------------------------------------------------------
 # Power: visible notice, then Stop-Computer / Restart-Computer -Force
 # -----------------------------------------------------------------------------
 $script:PendingPower = $null
@@ -1900,6 +2397,9 @@ function Invoke-TcnTick {
 
     # 5. Forced tablet mode waiting for the player's sign-in.
     if ($script:PendingTabletModes.Count -gt 0) { Update-TcnPendingTabletModes }
+
+    # 6. Installed launchers into Sunshine's app list, once per agent start.
+    Update-TcnAppsWhenIdle
 }
 
 function Start-TcnAgent {
@@ -1927,6 +2427,9 @@ function Start-TcnAgent {
                 Write-TcnLog 'info' ('Restored ConvertibleSlateMode={0} left by an earlier tablet-mode session.' -f $r.value)
             }
         }
+
+        # After Sunshine had time to start.
+        if ($script:AppsEnabled) { $script:AppSyncAt = (Get-Date).AddSeconds(30) }
 
         $listener = New-Object Net.HttpListener
         $listener.Prefixes.Add($script:Prefix)
@@ -2042,6 +2545,12 @@ function Invoke-TcnSelfTest {
         & $report $false 'Sunshine API login (TLS 1.2/1.3)' $_.Exception.Message
     }
 
+    if ($script:AppsEnabled) {
+        try {
+            foreach ($a in (Invoke-TcnAppSync -Preview)) { Write-Host ('[INFO] Sunshine app {0}: {1} ({2})' -f $a.name, $a.action, $a.reason) }
+        } catch { & $warn 'Sunshine apps' $_.Exception.Message }
+    } else { Write-Host '[INFO] Sunshine apps: off (apps.enabled)' }
+
     $rules = @(Get-NetFirewallRule -Group 'tcnical Play' -ErrorAction SilentlyContinue)
     & $report ($rules.Count -gt 0) 'firewall rules (group "tcnical Play")' ('{0} rule(s)' -f $rules.Count)
 
@@ -2098,6 +2607,14 @@ try {
         'ProtectConfig' {
             Protect-TcnConfigFile
             Write-TcnLog 'info' 'Secrets are DPAPI protected.'
+        }
+        'SyncApps' {
+            if (-not $script:AppsEnabled) { Write-Host 'apps.enabled is false in agent.config.json; nothing to do.'; exit 0 }
+            if (Test-TcnAppsBusy) { throw 'Somebody is playing; run SyncApps again when the PC is idle.' }
+            foreach ($a in (Invoke-TcnAppSync)) { Write-Host ('{0,-20} {1,-7} {2}' -f $a.name, $a.action, $a.reason) }
+        }
+        'PreviewApps' {
+            foreach ($a in (Invoke-TcnAppSync -Preview)) { Write-Host ('{0,-20} {1,-7} {2}' -f $a.name, $a.action, $a.reason) }
         }
     }
 } catch {

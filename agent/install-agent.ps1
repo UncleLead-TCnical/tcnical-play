@@ -21,7 +21,9 @@
       7. registers \tcnical\TcnicalAgent (SYSTEM, at startup + every 5 minutes
          as a watchdog, single instance)
       8. runs setup-firewall.ps1
-      9. starts the agent and runs agent.ps1 -Mode SelfTest (signed GET /health)
+      9. adds installed launchers (Xbox, Playnite, RetroArch, Epic, ...) to
+         Sunshine's app list; your own entries are kept (-SkipApps: off)
+     10. starts the agent and runs agent.ps1 -Mode SelfTest (signed GET /health)
 
     Nothing in this script contacts the router or any other machine.
 
@@ -54,6 +56,7 @@ param(
     [string]$ConfigFile = '',
     [string[]]$ExtraOutboundHosts = @(),
     [switch]$SkipFirewall,
+    [switch]$SkipApps,
     [switch]$NoReboot,
     [switch]$Uninstall,
     [switch]$RemovePlayerAccounts,
@@ -211,6 +214,9 @@ Write-Step 'Writing agent.config.json'
 $templatePath = if ($ConfigFile) { (Resolve-Path -LiteralPath $ConfigFile).Path } else { Join-Path $InstallDir 'agent.config.example.json' }
 $cfg = [IO.File]::ReadAllText($templatePath) | ConvertFrom-Json
 if (-not $ConfigFile -and (Test-Path -LiteralPath $ConfigPath)) {
+    # Upgrades keep the app list choices (apps.enabled, exclude, paths).
+    $previous = [IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json
+    if ($previous.PSObject.Properties['apps']) { Set-TcnProp $cfg 'apps' $previous.apps }
     Copy-Item -LiteralPath $ConfigPath -Destination ($ConfigPath + '.bak') -Force
     Write-Note 'previous agent.config.json saved as agent.config.json.bak'
 }
@@ -247,6 +253,10 @@ Set-TcnProp $cfg.sunshine 'password' $sunPass
 if ($SunshineCertSha256) { Set-TcnProp $cfg.sunshine 'certSha256' $SunshineCertSha256 }
 Set-TcnProp $cfg.admin 'username' $AdminUser
 Set-TcnProp $cfg.admin 'password' $adminPass
+if ($SkipApps) {
+    if (-not $cfg.PSObject.Properties['apps']) { Set-TcnProp $cfg 'apps' (New-Object PSObject) }
+    Set-TcnProp $cfg.apps 'enabled' $false
+}
 
 $json = ConvertTo-Json -InputObject $cfg -Depth 10
 [IO.File]::WriteAllText($ConfigPath, $json, $Utf8NoBom)
@@ -326,7 +336,18 @@ if (-not $SkipFirewall) {
 }
 
 # -----------------------------------------------------------------------------
-# 9. Start + verify
+# 9. Sunshine app list
+# -----------------------------------------------------------------------------
+if (-not $SkipApps) {
+    Write-Step 'Sunshine apps'
+    $rc = Invoke-TcnAgentMode 'SyncApps' | ForEach-Object { if ($_ -is [int]) { $_ } else { Write-Host ('    ' + $_) } }
+    if ($rc -ne 0) { Write-Note 'app list not updated now; the agent tries again when the PC is idle' }
+} else {
+    Write-Note 'Sunshine apps skipped (-SkipApps)'
+}
+
+# -----------------------------------------------------------------------------
+# 10. Start + verify
 # -----------------------------------------------------------------------------
 Write-Step 'Starting the agent'
 Start-ScheduledTask -TaskPath $TaskPath -TaskName $AgentTask

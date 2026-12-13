@@ -29,6 +29,12 @@
     "disableUsersBetweenSessions": true,
     "managedDescription": "tcnical Play player (managed)"
   },
+  "apps": {
+    "enabled": true,
+    "xboxMode": true,
+    "exclude": [],
+    "paths": {}
+  },
   "power": {
     "maxDelaySeconds": 86400,
     "showNotice": true
