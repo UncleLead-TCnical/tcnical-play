@@ -19,7 +19,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $AgentPath).Path, [ref]$null, [ref]$errors)
 if ($errors.Count -gt 0) { Write-Host ('[FAIL] agent.ps1 parses: {0}' -f $errors[0].Message); exit 100 }
 
-$wanted = @('Get-TcnField', 'Get-TcnSetting', 'Write-TcnJsonFile', 'Test-TcnSunshineStatusTrue', 'ConvertTo-TcnCanonical', 'Read-TcnAppxInfo', 'Find-TcnApp',
+$wanted = @('Get-TcnField', 'Get-TcnSetting', 'Write-TcnJsonFile', 'Test-TcnSunshineStatusTrue', 'ConvertTo-TcnCanonical', 'Read-TcnAppxInfo', 'Get-TcnIconArea', 'Find-TcnApp',
     'New-TcnAppEntry', 'New-TcnAppImage', 'Get-TcnSunshineApps', 'Read-TcnAppState', 'Find-TcnAppIndex', 'Find-TcnSameApp',
     'Get-TcnAppDecision', 'Invoke-TcnAppSync', 'Update-TcnAppsWhenIdle', 'Install-TcnXboxModeHelper')
 $defs = $ast.FindAll({ param($n) ($n -is [Management.Automation.Language.FunctionDefinitionAst]) -and ($wanted -contains $n.Name) }, $true)
@@ -127,6 +127,19 @@ try {
     $img = [string]$p.'image-path'
     $png = [byte[]]@(); if ($img -and (Test-Path -LiteralPath $img)) { $png = [IO.File]::ReadAllBytes($img) }
     Check 'tile is a real PNG' (($png.Length -gt 1000) -and ($png[0] -eq 0x89) -and ($png[1] -eq 0x50)) ('{0} bytes; {1}' -f $png.Length, ($script:Logs -join ' | '))
+
+    # Icon trimming: a logo on a plate, a round logo, an empty border.
+    Add-Type -AssemblyName System.Drawing
+    function New-TestIcon { param([bool]$Plate, [int]$From, [int]$Size)
+        $b = New-Object Drawing.Bitmap(256, 256); $g = [Drawing.Graphics]::FromImage($b)
+        if ($Plate) { $g.FillRectangle((New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(8, 8, 8))), 8, 8, 240, 240) }
+        $g.FillEllipse([Drawing.Brushes]::Lime, $From, $From, $Size, $Size); $g.Dispose(); return $b }
+    $a = Get-TcnIconArea (New-TestIcon $true 64 128)
+    Check 'logo on a plate: plate colour found, logo measured' ($a.Plate -and ($a.Plate.R -eq 8) -and ([Math]::Abs($a.Size - 0.5) -lt 0.03) -and ([Math]::Abs($a.X - 0.25) -lt 0.03)) ('size {0} x {1} plate {2}' -f $a.Size, $a.X, $a.Plate)
+    $a = Get-TcnIconArea (New-TestIcon $false 64 128)
+    Check 'round logo with empty border: trimmed, no plate' ((-not $a.Plate) -and ([Math]::Abs($a.Size - 0.5) -lt 0.03)) ('size {0} plate {1}' -f $a.Size, $a.Plate)
+    $a = Get-TcnIconArea (New-Object Drawing.Bitmap(64, 64))
+    Check 'empty icon is left as it is' (($a.Size -eq 1) -and (-not $a.Plate))
 
     # Xbox mode: the same tile is updated in place to start the helper.
     $script:AppXboxMode = $true

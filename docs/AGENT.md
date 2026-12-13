@@ -229,8 +229,8 @@ What it leaves alone:
   `C:\ProgramData\TcnicalAgent\sunshine-apps.json` and run `SyncApps`.
 
 Its own untouched entries follow the PC: updated when the path changes, removed
-when the launcher is uninstalled. Tiles show the program's own icon, made on the
-PC in `app-images\`.
+when the launcher is uninstalled. Tiles show the program's own icon, trimmed
+and made on the PC in `app-images\`.
 
 Settings in `agent.config.json` (kept when the installer runs again):
 

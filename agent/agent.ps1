@@ -76,7 +76,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.4.1'
+$AgentVersion = '1.4.2'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -1688,8 +1688,10 @@ function Invoke-TcnSunshineCloseApp {
 #             exit code and process say nothing about the app.
 # Same: an existing entry whose command matches starts the same program, so no
 # second one is added. Anchored at the end: entries for single games stay apart.
+# ImageSuffix: raise it when the tile picture changes. Moonlight keeps pictures per
+# app, and a new file name makes Sunshine give the app a new id.
 $script:AppCatalog = @(
-    @{ Id = 'xbox'; Name = 'Xbox'; Kind = 'store'; Aliases = @('Xbox App')
+    @{ Id = 'xbox'; Name = 'Xbox'; Kind = 'store'; Aliases = @('Xbox App'); ImageSuffix = '-2'
        Package = 'Microsoft.GamingApp'; AppId = 'Microsoft.Xbox.App'
        Kill = @('XboxPcApp.exe', 'XboxPcAppCE.exe', 'XboxPcAppFT.exe', 'XboxPcTray.exe'); Same = 'Microsoft\.GamingApp_[^!]+![^\s"]+"?\s*$|TcnXboxMode\.exe|^"?xbox:/*"?\s*$' },
     @{ Id = 'playnite'; Name = 'Playnite'; Kind = 'app'; Aliases = @('Playnite Fullscreen'); Arguments = ''
@@ -1906,8 +1908,10 @@ function Read-TcnAppxInfo {
     $exe = $app.GetAttribute('Executable')
     if ($exe) { $info.Executable = $exe.Split('\')[-1] }
     $visual = $app.SelectSingleNode("*[local-name()='VisualElements']")
-    $logo = if ($visual) { $visual.GetAttribute('Square150x150Logo') } else { '' }
-    if ($logo) {
+    # The app list icon fills its picture; the 150x150 tile has a wide empty border.
+    foreach ($name in @('Square44x44Logo', 'Square150x150Logo')) {
+        $logo = if ($visual) { $visual.GetAttribute($name) } else { '' }
+        if (-not $logo -or $info.Icon) { continue }
         $file = Join-Path $InstallLocation $logo
         # Assets\Logo.png is stored as Logo.scale-200.png and so on.
         $icon = Get-ChildItem -Path (Join-Path (Split-Path -Parent $file) ([IO.Path]::GetFileNameWithoutExtension($file) + '*.png')) -ErrorAction SilentlyContinue |
@@ -1973,6 +1977,53 @@ function New-TcnAppEntry {
     return $e
 }
 
+# The part of an icon worth showing, as fractions of its size, and the colour of
+# the plate behind the logo if it has one (then the tile takes that colour and
+# the logo alone is measured). Works on a small copy: GetPixel is slow.
+function Get-TcnIconArea {
+    param($Icon)
+    $n = 128
+    $area = @{ X = 0.0; Y = 0.0; Size = 1.0; Plate = $null }
+    $small = New-Object Drawing.Bitmap($n, $n)
+    $g = [Drawing.Graphics]::FromImage($small)
+    try { $g.DrawImage($Icon, (New-Object Drawing.Rectangle(0, 0, $n, $n))) } finally { $g.Dispose() }
+    try {
+        $px = New-Object 'object[,]' $n, $n
+        for ($y = 0; $y -lt $n; $y++) { for ($x = 0; $x -lt $n; $x++) { $px[$x, $y] = $small.GetPixel($x, $y) } }
+        foreach ($pass in 1, 2) {
+            $l = $n; $t = $n; $r = -1; $b = -1
+            for ($y = 0; $y -lt $n; $y++) {
+                for ($x = 0; $x -lt $n; $x++) {
+                    $c = $px[$x, $y]
+                    if ($c.A -lt 40) { continue }
+                    if ($area.Plate) {
+                        $p = $area.Plate
+                        if (([Math]::Abs($c.R - $p.R) + [Math]::Abs($c.G - $p.G) + [Math]::Abs($c.B - $p.B)) -lt 60) { continue }
+                    }
+                    if ($x -lt $l) { $l = $x }; if ($x -gt $r) { $r = $x }
+                    if ($y -lt $t) { $t = $y }; if ($y -gt $b) { $b = $y }
+                }
+            }
+            if ($r -lt 0) { return $area }
+            # A square around the middle, so nothing is stretched.
+            $size = [Math]::Max($r - $l, $b - $t) + 1
+            $area.Size = $size / $n
+            $area.X = (($l + $r + 1 - $size) / 2) / $n
+            $area.Y = (($t + $b + 1 - $size) / 2) / $n
+            if ($pass -eq 2) { break }
+            # A plate: solid and the same colour near all four corners. A round logo
+            # is transparent there.
+            $in = [int]($size * 0.1)
+            $corners = @($px[($l + $in), ($t + $in)], $px[($r - $in), ($t + $in)], $px[($l + $in), ($b - $in)], $px[($r - $in), ($b - $in)])
+            $first = $corners[0]
+            $same = @($corners | Where-Object { $_.A -gt 250 -and ([Math]::Abs($_.R - $first.R) + [Math]::Abs($_.G - $first.G) + [Math]::Abs($_.B - $first.B)) -lt 12 })
+            if ($same.Count -lt 4) { break }
+            $area.Plate = $first
+        }
+        return $area
+    } finally { $small.Dispose() }
+}
+
 # 600x800 tile for Moonlight: the program's own icon and its name. Returns '' on
 # any failure; Sunshine then shows its default box.
 function New-TcnAppImage {
@@ -1992,12 +2043,16 @@ function New-TcnAppImage {
         $g = [Drawing.Graphics]::FromImage($bmp)
         $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
         $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAlias
-        $g.Clear([Drawing.Color]::FromArgb(24, 27, 34))
-        $g.DrawImage($icon, (New-Object Drawing.Rectangle(172, 200, 256, 256)))
+        $area = Get-TcnIconArea $icon
+        $back = if ($area.Plate) { $area.Plate } else { [Drawing.Color]::FromArgb(24, 27, 34) }
+        $g.Clear($back)
+        $from = New-Object Drawing.RectangleF(($area.X * $icon.Width), ($area.Y * $icon.Height), ($area.Size * $icon.Width), ($area.Size * $icon.Height))
+        $g.DrawImage($icon, (New-Object Drawing.RectangleF(172, 200, 256, 256)), $from, [Drawing.GraphicsUnit]::Pixel)
+        $ink = if ($back.GetBrightness() -gt 0.6) { [Drawing.Brushes]::Black } else { [Drawing.Brushes]::White }
         $font = New-Object Drawing.Font('Segoe UI', 38, [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat
         $fmt.Alignment = [Drawing.StringAlignment]::Center
-        $g.DrawString($Def.Name, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF(30, 540, 540, 120)), $fmt)
+        $g.DrawString($Def.Name, $font, $ink, (New-Object Drawing.RectangleF(30, 540, 540, 120)), $fmt)
         $dir = Split-Path -Parent $Path
         if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
         $bmp.Save($Path + '.tmp', [Drawing.Imaging.ImageFormat]::Png)
@@ -2090,7 +2145,7 @@ function Invoke-TcnAppSync {
     foreach ($def in $script:AppCatalog) {
         $excluded = ($script:AppExclude -contains $def.Id)
         $found = Find-TcnApp $def
-        $image = Join-Path $script:AppImageDir ($def.Id + '.png')
+        $image = Join-Path $script:AppImageDir ($def.Id + $def.ImageSuffix + '.png')
         if (-not $Preview -and -not $excluded -and $found.State -eq 'installed') { $image = New-TcnAppImage -Def $def -Found $found -Path $image }
         # A tile that could not be made must not look like a change in the preview.
         if ($Preview -and $state[$def.Id] -and -not (Test-Path -LiteralPath $image)) { $image = '' }
