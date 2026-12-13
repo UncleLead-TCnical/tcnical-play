@@ -76,7 +76,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.4.0'
+$AgentVersion = '1.4.1'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -646,6 +646,8 @@ function Initialize-TcnConfig {
     $script:AppsEnabled = [bool](Get-TcnSetting $cfg 'apps.enabled' $true)
     $script:AppExclude = @(@(Get-TcnSetting $cfg 'apps.exclude' @()) | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() })
     $script:AppPaths = Get-TcnSetting $cfg 'apps.paths' $null
+    $script:AppXboxMode = [bool](Get-TcnSetting $cfg 'apps.xboxMode' $true)
+    $script:XboxModeExe = Join-Path $env:ProgramFiles 'TcnicalPlay\TcnXboxMode.exe'
     $script:AppStateFile = Join-Path $script:InstallDir 'sunshine-apps.json'
     $script:AppImageDir = Join-Path $script:InstallDir 'app-images'
 
@@ -1689,7 +1691,7 @@ function Invoke-TcnSunshineCloseApp {
 $script:AppCatalog = @(
     @{ Id = 'xbox'; Name = 'Xbox'; Kind = 'store'; Aliases = @('Xbox App')
        Package = 'Microsoft.GamingApp'; AppId = 'Microsoft.Xbox.App'
-       Kill = @('XboxPcApp.exe', 'XboxPcAppCE.exe', 'XboxPcAppFT.exe', 'XboxPcTray.exe'); Same = 'Microsoft\.GamingApp_[^!]+![^\s"]+"?\s*$|^"?xbox:/*"?\s*$' },
+       Kill = @('XboxPcApp.exe', 'XboxPcAppCE.exe', 'XboxPcAppFT.exe', 'XboxPcTray.exe'); Same = 'Microsoft\.GamingApp_[^!]+![^\s"]+"?\s*$|TcnXboxMode\.exe|^"?xbox:/*"?\s*$' },
     @{ Id = 'playnite'; Name = 'Playnite'; Kind = 'app'; Aliases = @('Playnite Fullscreen'); Arguments = ''
        Paths = @('%ProgramFiles%\Playnite\Playnite.FullscreenApp.exe', '%ProgramFiles(x86)%\Playnite\Playnite.FullscreenApp.exe', '%SystemDrive%\Playnite\Playnite.FullscreenApp.exe')
        PerUser = 'AppData\Local\Playnite\Playnite.FullscreenApp.exe'
@@ -1711,6 +1713,163 @@ $script:AppCatalog = @(
        Paths = @('%ProgramFiles(x86)%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe', '%ProgramFiles%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe')
        Kill = @('UbisoftConnect.exe', 'upc.exe'); Same = 'UbisoftConnect\.exe"?\s*$' }
 )
+
+# Xbox mode (Windows 11 gaming full screen experience) for the Xbox tile. Built on
+# the PC by Install-TcnXboxModeHelper, started by Sunshine as the player:
+#   on   make Xbox the player's home app, enter Xbox mode; if Windows refuses or
+#        has no Xbox mode, open the normal Xbox app
+#   off  back to the desktop, at most 5 s (Sunshine waits for it)
+# Only the player's own registry values change. API: gamingexperience.h (SDK 26100).
+# Log: %LOCALAPPDATA%\TcnicalPlay\xbox-mode.log
+$script:XboxModeVersion = '1.0.0.0'
+$script:XboxModeSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("tcnical Play Xbox mode")]
+[assembly: AssemblyFileVersion("@VERSION@")]
+
+static class TcnXboxMode
+{
+    const string Api = "api-ms-win-gaming-experience-l1-1-0.dll";
+    const string Aumid = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App";
+    const string ConfigKey = @"Software\Microsoft\Windows\CurrentVersion\GamingConfiguration";
+
+    [DllImport(Api, ExactSpelling = true)] static extern int IsGamingFullScreenExperienceSupported();
+    [DllImport(Api, ExactSpelling = true)] static extern int IsGamingFullScreenExperienceActive();
+    [DllImport(Api, ExactSpelling = true)] static extern int CanSetGamingFullScreenExperience();
+    [DllImport(Api, ExactSpelling = true)] static extern int SetGamingFullScreenExperience(int active);
+
+    static string logFile;
+
+    static void Log(string text)
+    {
+        try { File.AppendAllText(logFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + text + "\r\n"); } catch (Exception) { }
+    }
+
+    static bool Ask(Func<int> call)
+    {
+        try { return call() != 0; } catch (Exception) { return false; }
+    }
+
+    static bool WaitFor(Func<bool> test, int ms)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        while (!test())
+        {
+            if (clock.ElapsedMilliseconds >= ms) return false;
+            Thread.Sleep(200);
+        }
+        return true;
+    }
+
+    // The call can sit behind a Windows prompt, so never wait for it without a limit.
+    static void Switch(int on, int ms)
+    {
+        Thread t = new Thread(delegate()
+        {
+            try { Log("switch " + on + " -> 0x" + SetGamingFullScreenExperience(on).ToString("X8")); }
+            catch (Exception e) { Log("switch " + on + " failed: " + e.Message); }
+        });
+        t.IsBackground = true;
+        t.Start();
+        if (!t.Join(ms)) Log("switch " + on + " still waiting after " + ms + " ms");
+    }
+
+    static void SkipPrompt(params string[] names)
+    {
+        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ConfigKey + @"\SystemDialogResults"))
+        {
+            foreach (string n in names) k.SetValue(n, 1, RegistryValueKind.DWord);
+        }
+    }
+
+    static void OpenApp()
+    {
+        Log("opening the Xbox app");
+        Process.Start("explorer.exe", @"shell:AppsFolder\" + Aumid);
+    }
+
+    static bool AppRunning()
+    {
+        return Process.GetProcessesByName("XboxPcApp").Length > 0;
+    }
+
+    static void On()
+    {
+        if (!Ask(IsGamingFullScreenExperienceSupported)) { Log("this Windows has no Xbox mode"); OpenApp(); return; }
+        if (!Ask(IsGamingFullScreenExperienceActive))
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ConfigKey))
+            {
+                string home = k.GetValue("GamingHomeApp") as string;
+                if (String.IsNullOrEmpty(home)) { k.SetValue("GamingHomeApp", Aumid); Log("home app set to Xbox"); }
+                else Log("home app: " + home);
+            }
+            SkipPrompt("EnterGamingPostureConfirmation_NoReboot");
+            Log("can set: " + WaitFor(delegate() { return Ask(CanSetGamingFullScreenExperience); }, 5000));
+            Switch(1, 15000);
+        }
+        bool active = WaitFor(delegate() { return Ask(IsGamingFullScreenExperienceActive); }, 10000);
+        Log("active: " + active);
+        // Windows opens the home app itself.
+        if (!active || !WaitFor(AppRunning, 10000)) OpenApp();
+    }
+
+    static void Off()
+    {
+        if (!Ask(IsGamingFullScreenExperienceActive)) return;
+        SkipPrompt("ExitGamingPostureConfirmation", "ExitGamingPostureConfirmation_Minimal");
+        Switch(0, 3000);
+        Log("left: " + WaitFor(delegate() { return !Ask(IsGamingFullScreenExperienceActive); }, 2000));
+    }
+
+    static int Main(string[] args)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TcnicalPlay");
+            Directory.CreateDirectory(dir);
+            logFile = Path.Combine(dir, "xbox-mode.log");
+            string mode = args.Length > 0 ? args[0] : "";
+            if (mode == "on") { try { File.Delete(logFile); } catch (Exception) { } On(); }
+            else if (mode == "off") Off();
+            else return 2;
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Log("failed: " + e.Message);
+            if (args.Length > 0 && args[0] == "on") { try { OpenApp(); } catch (Exception) { } }
+            return 1;
+        }
+    }
+}
+'@
+
+# Into Program Files: players can start it but not replace it, and the agent's own
+# folder is closed to them. Returns the path, or '' (then the tile opens the app).
+function Install-TcnXboxModeHelper {
+    $path = $script:XboxModeExe
+    try {
+        if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path).VersionInfo.FileVersion -eq $script:XboxModeVersion)) { return $path }
+        $dir = Split-Path -Parent $path
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $new = Join-Path $dir 'TcnXboxMode.new.exe'
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+        Add-Type -TypeDefinition $script:XboxModeSource.Replace('@VERSION@', $script:XboxModeVersion) -OutputAssembly $new -OutputType WindowsApplication
+        Move-Item -LiteralPath $new -Destination $path -Force
+        return $path
+    } catch {
+        Write-TcnLog 'warn' ('Xbox mode helper not built, the Xbox tile opens the normal app: {0}' -f $_.Exception.Message)
+        return ''
+    }
+}
 
 # Order-independent text form, to tell an untouched entry from an edited one.
 # Sunshine sorts the keys when it saves.
@@ -1793,7 +1952,7 @@ function Find-TcnApp {
 }
 
 function New-TcnAppEntry {
-    param($Def, $Found, [string]$Image)
+    param($Def, $Found, [string]$Image, [string]$XboxMode = '')
     $e = [ordered]@{ name = $Def.Name }
     if ($Image) { $e['image-path'] = $Image }
     if ($Def.Kind -eq 'app') {
@@ -1803,10 +1962,14 @@ function New-TcnAppEntry {
         $e['wait-all'] = $true
         return $e
     }
-    $start = if ($Def.Kind -eq 'store') { 'explorer.exe ' + $Found.Target } else { '"{0}"' -f $Found.Path }
+    $useMode = ($Def.Id -eq 'xbox' -and $XboxMode)
+    $start = if ($useMode) { '"{0}" on' -f $XboxMode } elseif ($Def.Kind -eq 'store') { 'explorer.exe ' + $Found.Target } else { '"{0}"' -f $Found.Path }
     $e['detached'] = @($start)
     $names = @($Found.Kill | ForEach-Object { '/IM ' + $_ }) -join ' '
-    $e['prep-cmd'] = @([ordered]@{ do = ''; undo = ('taskkill.exe /F /T ' + $names) })
+    $undo = @([ordered]@{ do = ''; undo = ('taskkill.exe /F /T ' + $names) })
+    # Sunshine runs undo commands last to first: leave Xbox mode, then close the app.
+    if ($useMode) { $undo += [ordered]@{ do = ''; undo = ('"{0}" off' -f $XboxMode) } }
+    $e['prep-cmd'] = $undo
     return $e
 }
 
@@ -1932,7 +2095,11 @@ function Invoke-TcnAppSync {
         # A tile that could not be made must not look like a change in the preview.
         if ($Preview -and $state[$def.Id] -and -not (Test-Path -LiteralPath $image)) { $image = '' }
         $entry = $null
-        if ($found.State -eq 'installed') { $entry = New-TcnAppEntry -Def $def -Found $found -Image $image }
+        if ($found.State -eq 'installed') { 
+            $mode = ''
+            if ($def.Id -eq 'xbox' -and $script:AppXboxMode) { $mode = if ($Preview) { $script:XboxModeExe } else { Install-TcnXboxModeHelper } }
+            $entry = New-TcnAppEntry -Def $def -Found $found -Image $image -XboxMode $mode
+        }
         $apps = Get-TcnSunshineApps
         $recorded = [string]$state[$def.Id]
         $d = Get-TcnAppDecision -Def $def -Found $found -Entry $entry -Apps $apps -Recorded $recorded -Excluded $excluded

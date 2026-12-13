@@ -191,6 +191,31 @@ launcher leaves the desktop on screen; quitting in Moonlight closes the launcher
 (`taskkill`) and the games it started itself. Games from the Xbox app are started
 by Windows and keep running until the player disconnects and is signed out.
 
+### Xbox mode
+
+The Xbox tile opens Windows 11's **Xbox mode** (the full screen experience,
+controller first), as Steam's tile opens Big Picture. Quitting in Moonlight
+returns to the desktop and closes the app.
+
+Windows enters Xbox mode only for a player who has a home app, so the tile starts
+a small helper, `C:\Program Files\TcnicalPlay\TcnXboxMode.exe`. The agent builds it
+on the PC from source in `agent.ps1`. Running as the player, it sets these values in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration`:
+
+| Value | Data | Effect |
+|-------|------|--------|
+| `GamingHomeApp` | the Xbox app | what *Settings > Gaming > Xbox mode* needs; another home app chosen by the player is kept |
+| `SystemDialogResults\EnterGamingPostureConfirmation_NoReboot` | 1 | no question when entering |
+| `SystemDialogResults\ExitGamingPostureConfirmation`, `..._Minimal` | 1 | no question when leaving |
+
+Then it calls `SetGamingFullScreenExperience` (`gamingexperience.h`). If Windows has
+no Xbox mode or refuses, the normal Xbox app opens instead. The registry values are
+not documented by Microsoft, so a Windows update may change them. What happened is in
+the player's `%LOCALAPPDATA%\TcnicalPlay\xbox-mode.log`. `"xboxMode": false` goes back
+to the normal app.
+
+### Provisioning
+
 When it runs: in `install-agent.ps1`, and once after each agent start as soon as
 nobody is playing. Saving an app resets Sunshine's running app, so the agent
 never does it while a player is signed in or a stream is open.
@@ -210,7 +235,7 @@ PC in `app-images\`.
 Settings in `agent.config.json` (kept when the installer runs again):
 
 ```json
-"apps": { "enabled": true, "exclude": ["ubisoft"], "paths": { "playnite": "D:\\Playnite\\Playnite.FullscreenApp.exe" } }
+"apps": { "enabled": true, "xboxMode": true, "exclude": ["ubisoft"], "paths": { "playnite": "D:\\Playnite\\Playnite.FullscreenApp.exe" } }
 ```
 
 `-SkipApps` on the installer sets `enabled` to `false`. `-Uninstall` leaves the

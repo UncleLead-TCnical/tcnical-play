@@ -21,10 +21,10 @@ if ($errors.Count -gt 0) { Write-Host ('[FAIL] agent.ps1 parses: {0}' -f $errors
 
 $wanted = @('Get-TcnField', 'Get-TcnSetting', 'Write-TcnJsonFile', 'Test-TcnSunshineStatusTrue', 'ConvertTo-TcnCanonical', 'Read-TcnAppxInfo', 'Find-TcnApp',
     'New-TcnAppEntry', 'New-TcnAppImage', 'Get-TcnSunshineApps', 'Read-TcnAppState', 'Find-TcnAppIndex', 'Find-TcnSameApp',
-    'Get-TcnAppDecision', 'Invoke-TcnAppSync', 'Update-TcnAppsWhenIdle')
+    'Get-TcnAppDecision', 'Invoke-TcnAppSync', 'Update-TcnAppsWhenIdle', 'Install-TcnXboxModeHelper')
 $defs = $ast.FindAll({ param($n) ($n -is [Management.Automation.Language.FunctionDefinitionAst]) -and ($wanted -contains $n.Name) }, $true)
 foreach ($d in $defs) { . ([scriptblock]::Create($d.Extent.Text)) }
-$assign = $ast.FindAll({ param($n) ($n -is [Management.Automation.Language.AssignmentStatementAst]) -and (@('$script:AppCatalog', '$TcnNativeSource') -contains $n.Left.Extent.Text) }, $true)
+$assign = $ast.FindAll({ param($n) ($n -is [Management.Automation.Language.AssignmentStatementAst]) -and (@('$script:AppCatalog', '$TcnNativeSource', '$script:XboxModeSource', '$script:XboxModeVersion') -contains $n.Left.Extent.Text) }, $true)
 foreach ($a in $assign) { . ([scriptblock]::Create($a.Extent.Text)) }
 
 $failed = 0
@@ -80,6 +80,8 @@ $script:AppStateFile = Join-Path $tmp 'sunshine-apps.json'
 $script:AppImageDir = Join-Path $tmp 'app-images'
 $script:AppPaths = $null
 $script:AppExclude = @()
+$script:AppXboxMode = $false
+$script:XboxModeExe = Join-Path $tmp 'bin dir\TcnXboxMode.exe'
 
 try {
     Check 'all app functions found in agent.ps1' ($defs.Count -eq $wanted.Count) ('found {0} of {1}' -f $defs.Count, $wanted.Count)
@@ -125,6 +127,24 @@ try {
     $img = [string]$p.'image-path'
     $png = [byte[]]@(); if ($img -and (Test-Path -LiteralPath $img)) { $png = [IO.File]::ReadAllBytes($img) }
     Check 'tile is a real PNG' (($png.Length -gt 1000) -and ($png[0] -eq 0x89) -and ($png[1] -eq 0x50)) ('{0} bytes; {1}' -f $png.Length, ($script:Logs -join ' | '))
+
+    # Xbox mode: the same tile is updated in place to start the helper.
+    $script:AppXboxMode = $true
+    $r = Invoke-TcnAppSync
+    $x = Get-FakeApp 'Xbox'
+    Check 'Xbox tile switches to Xbox mode' (((Get-Action $r 'xbox') -eq 'update') -and (@($x.detached)[0] -eq ('"{0}" on' -f $script:XboxModeExe))) (($script:Logs -join ' | ') + (@($x.detached)[0]))
+    $undo = @($x.'prep-cmd' | ForEach-Object { $_.undo })
+    Check 'quitting leaves Xbox mode first, then closes the app' (($undo.Count -eq 2) -and ($undo[1] -eq ('"{0}" off' -f $script:XboxModeExe)) -and ($undo[0] -like 'taskkill.exe*')) ($undo -join ' ; ')
+    $exeOk = (Test-Path -LiteralPath $script:XboxModeExe) -and ((Get-Item -LiteralPath $script:XboxModeExe).VersionInfo.FileVersion -eq $script:XboxModeVersion)
+    Check 'Xbox mode helper is built' $exeOk
+    if ($exeOk) {
+        # Never 'on' here: it would switch this PC. No argument does nothing.
+        $proc = Start-Process -FilePath $script:XboxModeExe -PassThru -Wait
+        Check 'helper without an argument changes nothing' ($proc.ExitCode -eq 2) $proc.ExitCode
+        $stamp = (Get-Item -LiteralPath $script:XboxModeExe).LastWriteTimeUtc
+        $null = Install-TcnXboxModeHelper
+        Check 'current helper is not rebuilt' ($stamp -eq (Get-Item -LiteralPath $script:XboxModeExe).LastWriteTimeUtc)
+    }
 
     # Idempotent.
     $script:Writes = 0

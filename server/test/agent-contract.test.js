@@ -235,11 +235,12 @@ test('Sunshine app provisioning: Xbox and launchers are safe to start, documente
   // the same launcher is recognised, a single game started through it is not
   assert.match('explorer.exe shell:AppsFolder\\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App', same('xbox'));
   assert.match('xbox://', same('xbox'));
+  assert.match('"C:\\Program Files\\TcnicalPlay\\TcnXboxMode.exe" on', same('xbox'));
   assert.match('"C:\\Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe"', same('epic'));
   assert.doesNotMatch('com.epicgames.launcher://apps/abc?action=launch&silent=true', same('epic'));
   assert.match('"C:\\RetroArch-Win64\\retroarch.exe" -f', same('retroarch'));
   assert.doesNotMatch('C:\\RetroArch-Win64\\retroarch.exe -L core.dll game.rom', same('retroarch'));
   assert.doesNotMatch('C:\\Playnite\\Playnite.DesktopApp.exe --start 1234', same('playnite'));
   assert.ok(installPs.includes("Invoke-TcnAgentMode 'SyncApps'"), 'installer provisions the apps');
-  assert.deepEqual(JSON.parse(read('agent/agent.config.example.json')).apps, { enabled: true, exclude: [], paths: {} });
+  assert.deepEqual(JSON.parse(read('agent/agent.config.example.json')).apps, { enabled: true, xboxMode: true, exclude: [], paths: {} });
 });
