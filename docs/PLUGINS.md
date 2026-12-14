@@ -1,9 +1,9 @@
 # Writing a tcnical Play module
 
 Every feature that is not core plumbing (auth, fleet, bookings, sessions,
-revocation) is a **module** built with the plugin registry. The two built-in
-modules, Wake-on-LAN & Power Control and Playtime & Quota, use exactly the
-same contract as anything you add later.
+revocation) is a **module** built with the plugin registry. The built-in
+modules (Wake-on-LAN & Power Control, Playtime & Quota, Devices Profile) use
+exactly the same contract as anything you add later.
 
 ## Folder layout
 

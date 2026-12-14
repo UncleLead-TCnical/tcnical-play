@@ -17,7 +17,7 @@ test('full schema applies and is idempotent', () => {
   const db = freshDb();
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
   for (const t of ['users', 'allowlist', 'pcs', 'bookings', 'sessions', 'audit_log', 'plugin_state', 'plugin_kv',
-    'wol_power_actions', 'playtime_quota_daily', 'playtime_quota_policies']) {
+    'wol_power_actions', 'playtime_quota_daily', 'playtime_quota_policies', 'device_profiles_items']) {
     assert.ok(tables.includes(t), `missing table ${t}`);
   }
   assert.deepEqual(applyMigrations(db, { scope: 'wol-power', dir: PLUGIN_MIGRATIONS['wol-power'], tablePrefix: 'wol_power_' }), []);

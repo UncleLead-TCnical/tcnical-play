@@ -7,6 +7,7 @@ migrations, online backups with `sqlite3 <db> ".backup <file>"`.
 - Core schema: `server/src/db/migrations/001_core.sql`, `002_session_end_source.sql` (why a session's end moved: booking/quota/admin; PIN attempts)
 - Wake-on-LAN & Power: `server/src/plugins/wol-power/migrations/001_power.sql`
 - Playtime & Quota: `server/src/plugins/playtime-quota/migrations/001_playtime.sql`
+- Devices Profile: `server/src/plugins/device-profiles/migrations/001_device_profiles.sql`
 
 Conventions: timestamps are UTC unix **milliseconds**; `_enc` columns hold
 AES-256-GCM ciphertext (`APP_ENCRYPTION_KEY`, purpose-bound); tables are
@@ -99,6 +100,10 @@ occupy the calendar.
 - `playtime_quota_session_progress`: how much of a live session is already
   counted, so the rollup is idempotent across restarts.
 - `playtime_quota_warnings`: thresholds already announced per session.
+
+**device-profiles**
+- `device_profiles_items`: a user's devices with resolution and refresh rate
+  (advisory; names unique per user).
 
 ## Commands
 

@@ -5,5 +5,6 @@
  */
 import wolPower from './wol-power/index.js';
 import playtimeQuota from './playtime-quota/index.js';
+import deviceProfiles from './device-profiles/index.js';
 
-export const builtInPlugins = [wolPower, playtimeQuota];
+export const builtInPlugins = [wolPower, playtimeQuota, deviceProfiles];

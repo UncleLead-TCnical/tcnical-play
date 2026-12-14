@@ -382,7 +382,7 @@ test('admin console: overview KPIs, audit, plugins toggle, jobs', async () => {
   const audit = (await admin.req('GET', '/api/admin/audit?action=pc.')).json().entries;
   assert.ok(audit.some((e) => e.action === 'pc.created'));
   const plugins = (await admin.req('GET', '/api/admin/plugins')).json().plugins;
-  assert.deepEqual(plugins.map((p) => [p.id, p.state]), [['wol-power', 'active'], ['playtime-quota', 'active']]);
+  assert.deepEqual(plugins.map((p) => [p.id, p.state]), [['wol-power', 'active'], ['playtime-quota', 'active'], ['device-profiles', 'active']]);
   const manifest = (await admin.req('GET', '/api/plugins/manifest')).json().plugins;
   assert.ok(manifest.find((p) => p.id === 'wol-power').adminTabs.length);
   await admin.req('POST', '/api/admin/plugins/wol-power/disable');

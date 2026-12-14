@@ -26,6 +26,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const BUILT_IN_PLUGIN_MIGRATIONS = [
   { id: 'wol-power', dir: path.resolve(here, '../src/plugins/wol-power/migrations') },
   { id: 'playtime-quota', dir: path.resolve(here, '../src/plugins/playtime-quota/migrations') },
+  { id: 'device-profiles', dir: path.resolve(here, '../src/plugins/device-profiles/migrations') },
 ];
 
 const consoleLogger = {

@@ -6,3 +6,4 @@
  */
 import './wol-power/index.jsx';
 import './playtime-quota/index.jsx';
+import './device-profiles/index.jsx';
