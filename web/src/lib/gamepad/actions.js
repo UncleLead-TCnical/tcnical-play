@@ -67,7 +67,10 @@ export function focusTextField(doc) {
 
 /** Cycle the main navigation links (LB / RB). */
 export function cycleNav(doc, step) {
-  const links = Array.from(doc.querySelectorAll('nav[aria-label="Main"] a[href]')).filter(visible);
+  // Small touch screens hide the top links: the bottom bar has the same pages.
+  const inNav = (name) => Array.from(doc.querySelectorAll(`nav[aria-label="${name}"] a[href]`)).filter(visible);
+  const main = inNav('Main');
+  const links = main.length ? main : inNav('Quick actions');
   if (!links.length) return null;
   const cur = links.findIndex((a) => a.getAttribute('aria-current') === 'page');
   const next = links[(cur + step + links.length) % links.length];

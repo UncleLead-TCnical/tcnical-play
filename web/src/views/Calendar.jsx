@@ -106,7 +106,7 @@ export default function Calendar() {
       <div className="page-head">
         <div>
           <h1>Booking Calendar</h1>
-          <p>Drag on a free slot to book. Times are in {tz}.</p>
+          <p>Tap or drag on a free slot to book. Times are in {tz}.</p>
         </div>
         <Button variant="primary" icon="plus" onClick={() => setDraft({ pcId: view === 'week' ? weekPcId : undefined })} disabled={!pcs.length}>
           New booking
@@ -242,6 +242,11 @@ export function CalendarGrid({ columns, tz, now, cfg, onDraft, onOpen }) {
               onPointerMove={moveDrag}
               onPointerUp={() => endDrag(col)}
               onPointerCancel={() => setDrag(null)}
+              onTouchEnd={(e) => {
+                // The booking dialog opens on pointerup. Without this, the browser then replays the
+                // tap as a mouse click on the new dialog's backdrop, which closes it again.
+                if (e.target === e.currentTarget && e.cancelable) e.preventDefault();
+              }}
               role="gridcell"
               aria-label={`${col.label} column`}
             >

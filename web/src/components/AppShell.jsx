@@ -9,6 +9,7 @@ import QuickActionBar from './QuickActionBar.jsx';
 import DisplaySettings from './DisplaySettings.jsx';
 import { VpnOffBanner, VpnSettings } from './Vpn.jsx';
 import { CoopBanner } from './Coop.jsx';
+import MenuSurface, { useDrawerMode } from './MenuSurface.jsx';
 import { Avatar, Button, Link, Modal, Pill } from './ui.jsx';
 import Icon from './Icon.jsx';
 import { BrandMark, BrandName } from '../views/AuthScreens.jsx';
@@ -16,12 +17,19 @@ import { useLocation } from '../lib/router.js';
 import { formatClock, formatRelative } from '../lib/time.js';
 import { sessionStatus } from '../lib/status.js';
 import { useNow } from '../lib/hooks.js';
+import { useSwipeToOpen } from '../lib/swipe.js';
 
-function NavLink({ to, children, exact }) {
+const PAGES = [
+  { to: '/', label: 'PC Fleet', icon: 'monitor', exact: true },
+  { to: '/book', label: 'Booking Calendar', icon: 'calendar' },
+  { to: '/my-bookings', label: 'My Bookings', icon: 'list' },
+];
+
+function NavLink({ to, children, exact, ...rest }) {
   const { path } = useLocation();
   const active = exact ? path === to : path === to || path.startsWith(`${to}/`);
   return (
-    <Link to={to} aria-current={active ? 'page' : undefined}>
+    <Link to={to} aria-current={active ? 'page' : undefined} {...rest}>
       {children}
     </Link>
   );
@@ -67,7 +75,8 @@ function NotificationsMenu() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState(null);
   const ref = useRef(null);
-  useClickOutside(ref, () => setOpen(false), open);
+  const drawer = useDrawerMode();
+  useClickOutside(ref, () => setOpen(false), open && !drawer);
 
   async function toggle() {
     const next = !open;
@@ -101,9 +110,9 @@ function NotificationsMenu() {
         </span>
       ) : null}
       {open ? (
-        <div className="menu wide" role="dialog" aria-label="Notifications">
+        <MenuSurface drawer={drawer} label="Notifications" role="dialog" wide onClose={() => setOpen(false)}>
           <div className="row between menu-head">
-            <strong>Notifications</strong>
+            {drawer ? <span className="small muted">{unread ? `${unread} unread` : 'All read'}</span> : <strong>Notifications</strong>}
             <Button size="sm" variant="ghost" onClick={markAll} disabled={!unread}>
               Mark all read
             </Button>
@@ -123,7 +132,7 @@ function NotificationsMenu() {
               ))
             )}
           </div>
-        </div>
+        </MenuSurface>
       ) : null}
     </div>
   );
@@ -137,7 +146,9 @@ function UserMenu({ onOpenDisplay, onOpenVpn }) {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState(null);
   const ref = useRef(null);
-  useClickOutside(ref, () => setOpen(false), open);
+  const drawer = useDrawerMode();
+  useClickOutside(ref, () => setOpen(false), open && !drawer);
+  useSwipeToOpen(drawer && !open && !panel, () => setOpen(true));
 
   async function runItem(item) {
     setOpen(false);
@@ -162,7 +173,7 @@ function UserMenu({ onOpenDisplay, onOpenVpn }) {
         <Icon name="chevronDown" size={14} />
       </button>
       {open ? (
-        <div className="menu" role="menu">
+        <MenuSurface drawer={drawer} label="Menu" role="menu" onClose={() => setOpen(false)}>
           <div className="menu-head">
             <div className="strong">{user?.name}</div>
             <div className="tiny muted">{user?.email}</div>
@@ -173,6 +184,17 @@ function UserMenu({ onOpenDisplay, onOpenVpn }) {
             ) : null}
           </div>
           <div className="menu-sep" />
+          {drawer ? (
+            <>
+              {PAGES.map((p) => (
+                <NavLink key={p.to} to={p.to} exact={p.exact} className="menu-item" role="menuitem" onClick={() => setOpen(false)}>
+                  <Icon name={p.icon} size={16} />
+                  {p.label}
+                </NavLink>
+              ))}
+              <div className="menu-sep" />
+            </>
+          ) : null}
           {items.map((item) => (
             <button key={item.key} type="button" role="menuitem" className="menu-item" onClick={() => runItem(item)}>
               <Icon name={item.icon ?? 'puzzle'} size={16} />
@@ -214,7 +236,7 @@ function UserMenu({ onOpenDisplay, onOpenVpn }) {
             <Icon name="logout" size={16} />
             Sign out
           </button>
-        </div>
+        </MenuSurface>
       ) : null}
       {Panel ? (
         <Modal title={panel.item.label} onClose={() => setPanel(null)}>
@@ -275,11 +297,11 @@ export default function AppShell({ children }) {
           <BrandName />
         </Link>
         <nav className="nav" aria-label="Main">
-          <NavLink to="/" exact>
-            PC Fleet
-          </NavLink>
-          <NavLink to="/book">Booking Calendar</NavLink>
-          <NavLink to="/my-bookings">My Bookings</NavLink>
+          {PAGES.map((p) => (
+            <NavLink key={p.to} to={p.to} exact={p.exact}>
+              {p.label}
+            </NavLink>
+          ))}
           {isAdmin ? <NavLink to="/admin">Admin</NavLink> : null}
         </nav>
         <div className="topbar-right">

@@ -34,9 +34,9 @@ export default function QuickActionBar({ onOpenSettings }) {
           </Link>
         );
       })}
-      <button type="button" className={`quick-btn${live ? ' live' : ''}`} disabled={!live} onClick={() => live && openSession(live.id)}>
+      <button type="button" className={`quick-btn${live ? ' live' : ''}`} disabled={!live} aria-label={live ? undefined : 'No session'} onClick={() => live && openSession(live.id)}>
         <Icon name="gamepad" size={22} />
-        <span>{live ? 'Session' : 'No session'}</span>
+        <span>Session</span>
       </button>
       {ui.gamepad ? (
         <button type="button" className="quick-btn" onClick={() => focusTextField(document)}>

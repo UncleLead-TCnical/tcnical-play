@@ -2,7 +2,9 @@
  * Small UI primitives shared by every view.
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Icon from './Icon.jsx';
+import { useLayer } from '../lib/layers.js';
 import { linkClick } from '../lib/router.js';
 
 export function Button({ variant, size, block, icon, loading, children, className = '', type = 'button', ...rest }) {
@@ -100,6 +102,9 @@ export function Empty({ icon = 'info', title, children, action }) {
 
 /**
  * Accessible modal dialog. Closes on Escape and backdrop click (unless `locked`).
+ * Rendered into <body>: an ancestor with a filter, transform or backdrop-filter
+ * (the top bar has one) would otherwise capture "position: fixed" and push the
+ * dialog off-centre.
  */
 export function Modal({ title, subtitle, onClose, children, footer, wide, locked, labelledBy }) {
   const ref = useRef(null);
@@ -109,22 +114,15 @@ export function Modal({ title, subtitle, onClose, children, footer, wide, locked
   useEffect(() => {
     const prev = document.activeElement;
     const node = ref.current;
-    const focusable = node?.querySelector('[data-autofocus], input, select, textarea, button:not([data-close])');
+    // After a touch, focusing a field would pop up the on-screen keyboard over the dialog.
+    const touch = document.documentElement.dataset.input === 'touch';
+    const focusable = node?.querySelector(touch ? '[data-autofocus]' : '[data-autofocus], input, select, textarea, button:not([data-close])');
     (focusable ?? node)?.focus?.();
-    const onKey = (e) => {
-      if (e.key === 'Escape' && !locked) onClose?.();
-    };
-    document.addEventListener('keydown', onKey);
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = overflow;
-      prev?.focus?.();
-    };
-  }, [locked, onClose]);
+    return () => prev?.focus?.();
+  }, []);
+  useLayer(locked ? null : onClose);
 
-  return (
+  return createPortal(
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
@@ -142,7 +140,8 @@ export function Modal({ title, subtitle, onClose, children, footer, wide, locked
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -179,8 +178,15 @@ export function Field({ label, hint, error, children, className = '' }) {
 }
 
 export function Tabs({ tabs, active, onChange, label = 'Sections' }) {
+  const ref = useRef(null);
+  // Keep the chosen tab in view when the row is wider than the screen.
+  useEffect(() => {
+    const row = ref.current;
+    const tab = row?.querySelector('[aria-selected="true"]');
+    if (tab) row.scrollLeft = tab.offsetLeft - row.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2;
+  }, [active]);
   return (
-    <div className="tabs" role="tablist" aria-label={label}>
+    <div className="tabs" role="tablist" aria-label={label} ref={ref}>
       {tabs.map((t) => (
         <button key={t.id} role="tab" type="button" aria-selected={active === t.id} onClick={() => onChange(t.id)}>
           {t.icon ? <Icon name={t.icon} size={16} /> : null}

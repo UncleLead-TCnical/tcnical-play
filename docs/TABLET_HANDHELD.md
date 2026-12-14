@@ -206,3 +206,14 @@ browsers, including Steam Deck desktop mode. Linux as a **gaming host** needs:
 6. **Platform module.** In `server/src/platform/linux.js`, set
    `sessionsSupported = true` and map `inputProfile` once the agent reports
    `input-profile`. Add an `agent-contract` test for the Linux agent.
+
+## Phone and tablet layout
+
+- **Slide-in menu** (`web/src/components/MenuSurface.jsx`): in a window up to 720 px wide, on a touch-first device or in tablet mode,
+  the user menu and notifications slide in from the right. Elsewhere they stay dropdowns.
+- **Swipes** (`web/src/lib/swipe.js`): swipe left, starting in the right third of the screen, opens the menu; swipe right closes it.
+  Fields, dialogs and anything that scrolls sideways keep their own gesture. Mark other areas with `data-no-swipe`.
+- **Dialogs** (`Modal` in `web/src/components/ui.jsx`) render into `<body>`. Keep it that way: the top bar has a `backdrop-filter`, and
+  a `position: fixed` element inside such a parent is placed relative to the parent, not the screen.
+- **Scroll areas**: add new scrolling containers to the selector list under "Scroll areas" in `theme.css` to get the visible scrollbar.
+- Sizes worth checking: 320x568, 360x740, 412x915, 740x360, 768x1024, 1024x768, 1400x876.
