@@ -117,6 +117,16 @@ Session errors: `409 VPN_BUSY / VPN_REVOKING / NEEDS_DISPLAY_NAME / TOO_EARLY / 
 | GET/POST | `/bonuses` · DELETE `/bonuses/:id` | admin: `{ userId, day?, extraMinutes, reason? }` |
 | GET | `/users/:userId/usage` | admin |
 
+**Devices Profile** (`/api/plugins/device-profiles`)
+
+Each approved user sees and changes only their own devices; anyone else's id answers 404.
+
+| Method | Path | Body / result |
+|--------|------|---------------|
+| GET | `/profiles` | `{ profiles: [{ id, name, width, height, refreshHz, updatedAt }] }` |
+| POST | `/profiles` | `{ name, width, height, refreshHz }`: sides 240-15360, 24-540 Hz (fractions allowed), max 20 devices |
+| PUT · DELETE | `/profiles/:id` | same body · none |
+
 ## Windows host agent contract (implemented in Phase 4: agent/agent.ps1)
 
 `http://<pc-ip>:47800`, reachable only from `BACKEND_SERVER_IP`.

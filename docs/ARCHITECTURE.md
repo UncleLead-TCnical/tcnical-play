@@ -105,7 +105,8 @@ tcnical-play/
 │   │   └── plugins/
 │   │       ├── index.js               ✅ built-in module list
 │   │       ├── wol-power/             ✅ Wake-on-LAN & Power module
-│   │       └── playtime-quota/        ✅ Playtime & Quota module
+│   │       ├── playtime-quota/        ✅ Playtime & Quota module
+│   │       └── device-profiles/       ✅ Devices Profile module
 │   └── test/                          ✅ registry, schema, config, crypto, net, adapters, API flows, modules, web + agent contracts
 ├── web/                               ✅ React 19 + Vite app, built to web/dist and served by the backend
 │   ├── index.html  vite.config.js     ✅ entry, dev proxy (/api, /auth -> :3000), test config
@@ -246,6 +247,7 @@ Built-in modules (Phase 2/3):
 |--------|-------|--------|------|----|
 | **wol-power** | `onBookingUpcoming` (wake early), `onSessionStart` (wake if needed), `onSessionEnd` (schedule graceful shutdown unless another booking is near), `onBookingCreated` (cancel pending shutdown), `onPcStatusChange` | `POST /pcs/:id/wake`, `POST /pcs/:id/shutdown`, `POST /pcs/:id/cancel-shutdown`, `GET /actions` | `shutdown-queue` | admin tab *Power Controls*, fleet action *Wake PC* |
 | **playtime-quota** | `beforeBookingCreate`, `beforeSessionStart` (veto when exhausted), `onSessionStart` (cut `ends_at` to remaining quota), `onSessionEnd` (finalise), `onSessionWarning` | `GET /me`, `GET /stats`, `PUT /policies/:userId`, `POST /bonuses` | `rollup`, `enforce` | admin tab *Playtime & Quotas*, session panel *Time left today* |
+| **device-profiles** | none | `GET/POST /profiles`, `PUT/DELETE /profiles/:id` | none | user menu *Devices Profile*, session panel *Display & performance* (thresholds in `web/src/plugins/device-profiles/displayLoad.js`) |
 
 ## 8. Security model
 

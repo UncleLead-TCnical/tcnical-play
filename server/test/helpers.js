@@ -7,6 +7,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_MIGRATIONS = {
   'wol-power': path.resolve(here, '../src/plugins/wol-power/migrations'),
   'playtime-quota': path.resolve(here, '../src/plugins/playtime-quota/migrations'),
+  'device-profiles': path.resolve(here, '../src/plugins/device-profiles/migrations'),
 };
 
 /** Fresh in-memory database with the full Phase 1 schema. */
@@ -16,6 +17,7 @@ export function freshDb({ plugins = true } = {}) {
   if (plugins) {
     applyMigrations(db, { scope: 'wol-power', dir: PLUGIN_MIGRATIONS['wol-power'], tablePrefix: 'wol_power_' });
     applyMigrations(db, { scope: 'playtime-quota', dir: PLUGIN_MIGRATIONS['playtime-quota'], tablePrefix: 'playtime_quota_' });
+    applyMigrations(db, { scope: 'device-profiles', dir: PLUGIN_MIGRATIONS['device-profiles'], tablePrefix: 'device_profiles_' });
   }
   return db;
 }
