@@ -76,6 +76,17 @@ export class SessionService {
     this.inflight = new Map();
   }
 
+  /** Screen modes from the player's Devices Profile ([] without that module). Never blocks a session. */
+  #displayModes(userId) {
+    if (!this.config.VIRTUAL_DISPLAY) return [];
+    try {
+      return this.registry.tryService('deviceDisplays')?.modesFor(userId) ?? [];
+    } catch (err) {
+      this.logger?.warn?.({ err: err?.message }, 'could not read the device profiles');
+      return [];
+    }
+  }
+
   // ---- Reads ------------------------------------------------------------------
 
   get(id) {
@@ -331,7 +342,11 @@ export class SessionService {
         sessionId,
         username: user.windows_username,
         displayName: user.windows_display_name,
-        ...hostPlatformFor(this.platforms, pc).prepareFields({ inputProfile: s.input_profile, tabletMode: s.tablet_mode === 1 }),
+        ...hostPlatformFor(this.platforms, pc).prepareFields({
+          inputProfile: s.input_profile,
+          tabletMode: s.tablet_mode === 1,
+          displayModes: this.#displayModes(s.user_id),
+        }),
       });
       this.#touch(sessionId, { windows_username: prep.username ?? user.windows_username });
       step('agent_prepared', {
@@ -339,6 +354,7 @@ export class SessionService {
         created: Boolean(prep.created),
         ...(prep.inputProfile ? { inputProfile: prep.inputProfile } : {}),
         ...(prep.tabletMode ? { tabletMode: prep.tabletMode } : {}),
+        ...(prep.virtualDisplay ? { virtualDisplay: prep.virtualDisplay } : {}),
       });
 
       // 6. Live. The booking may have been shortened/ended while we worked.

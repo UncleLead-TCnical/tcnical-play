@@ -224,6 +224,8 @@ export const configSchema = z.object({
   // Ask the host agent to turn on touch-keyboard helpers for the player's
   // Windows account when a session starts from a tablet. Opt-in.
   HOST_TOUCH_HELPERS: bool(false),
+  /** Stream a virtual HDR display with the player's own screen modes (agent 1.5+, docs/VIRTUAL_DISPLAY.md). */
+  VIRTUAL_DISPLAY: bool(false),
 
   // ---- Security -----------------------------------------------------------
   RATE_LIMIT_MAX: int(300, 10, 100000),

@@ -17,7 +17,7 @@
 
     Endpoints:
         GET  /health
-        POST /session/prepare     { sessionId, username, displayName, inputProfile?, tabletMode? }
+        POST /session/prepare     { sessionId, username, displayName, inputProfile?, tabletMode?, virtualDisplay? }
         POST /session/teardown    { sessionId, username }
         POST /sunshine/pair       { sessionId, pin, clientName }
         POST /sunshine/unpair     { sessionId, mode, clientUuid, clientName }
@@ -76,7 +76,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.4.2'
+$AgentVersion = '1.5.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -650,6 +650,8 @@ function Initialize-TcnConfig {
     $script:XboxModeExe = Join-Path $env:ProgramFiles 'TcnicalPlay\TcnXboxMode.exe'
     $script:AppStateFile = Join-Path $script:InstallDir 'sunshine-apps.json'
     $script:AppImageDir = Join-Path $script:InstallDir 'app-images'
+
+    $script:VirtualDisplayEnabled = [bool](Get-TcnSetting $cfg 'virtualDisplay.enabled' $true)
 
     $script:MaxPowerDelay = [int](Get-TcnSetting $cfg 'power.maxDelaySeconds' 86400)
     $script:ShowPowerNotice = [bool](Get-TcnSetting $cfg 'power.showNotice' $true)
@@ -1238,6 +1240,156 @@ function Reset-TcnTabletMode {
     return $r
 }
 
+# -----------------------------------------------------------------------------
+# Virtual display (agent 1.5, docs/VIRTUAL_DISPLAY.md)
+# -----------------------------------------------------------------------------
+# install-virtual-display.ps1 installs the driver and leaves its device off.
+# /session/prepare with "virtualDisplay" writes the player's screen modes and
+# turns the device on before the player signs in; teardown turns it off again.
+# Sunshine is set to stream that display (output_name) and falls back to the
+# normal one while it is off. The driver reads its modes only when the device
+# starts. Its control pipe is open to every local user, so it is never used.
+$script:VirtualDisplayHardwareId = 'Root\MttVDD'
+$script:VirtualDisplayDir = Join-Path $env:ProgramFiles 'TcnicalPlay\VirtualDisplay'
+$script:VirtualDisplayRegKey = 'HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver'
+$script:VirtualDisplayMaxRequested = 20
+# Windows (IddCx.dll) aborts the driver when it reports more than 100 modes, and
+# then no monitor appears at all (measured on build 26300).
+$script:VirtualDisplayMaxModes = 96
+# Offered to everybody: Sunshine cannot use a size Windows does not offer.
+$script:VirtualDisplaySizes = @(
+    @(1920, 1080), @(1280, 720), @(1280, 800), @(1920, 1200), @(2560, 1440), @(3840, 2160), @(3440, 1440),
+    @(2000, 1200), @(2160, 1440), @(2340, 1080), @(2400, 1080), @(2360, 1640), @(2388, 1668), @(2420, 1668),
+    @(2560, 1600), @(2732, 2048), @(2752, 2064), @(2800, 1752), @(2880, 1800), @(2960, 1848)
+)
+# Most useful first: the end of the list is cut at the limit above.
+$script:VirtualDisplayRates = @(60, 120, 90, 30, 144)
+
+# Cheap enough for every heartbeat: the installer creates and removes this key.
+function Test-TcnVirtualDisplayInstalled {
+    return ($script:VirtualDisplayEnabled -and (Test-Path -LiteralPath $script:VirtualDisplayRegKey) -and (Test-Path -LiteralPath $script:VirtualDisplayDir))
+}
+
+function Get-TcnVirtualDisplayDevice {
+    return (Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains $script:VirtualDisplayHardwareId } | Select-Object -First 1)
+}
+
+# The driver multiplies in 32 bits; larger products would wrap around. Odd
+# sizes cannot be encoded.
+function Test-TcnDisplayMode {
+    param([long]$Width, [long]$Height, [long]$Hz)
+    if ($Width -lt 640 -or $Width -gt 7680 -or $Height -lt 480 -or $Height -gt 7680) { return $false }
+    if (($Width % 2) -ne 0 -or ($Height % 2) -ne 0 -or $Hz -lt 24 -or $Hz -gt 240) { return $false }
+    return ((($Width * $Height * $Hz) -lt 4294967296) -and (($Hz * ($Height + 4) * ($Height + 4) + 1000) -lt 4294967296))
+}
+
+# The player's own modes first (the first one is the preferred mode), then the
+# common rates for every size, up to the limit. Returns the modes and what was left out.
+function Get-TcnDisplayModes {
+    param($Requested)
+    $seen = @{}
+    $modes = New-Object Collections.ArrayList
+    $skipped = New-Object Collections.ArrayList
+    $sizes = New-Object Collections.ArrayList
+    foreach ($m in @($Requested | Where-Object { $_ } | Select-Object -First $script:VirtualDisplayMaxRequested)) {
+        $w = 0; $h = 0; $r = 0.0
+        $ok = [int]::TryParse([string]$m.width, [ref]$w) -and [int]::TryParse([string]$m.height, [ref]$h)
+        $ok = $ok -and [double]::TryParse([string]$m.refreshHz, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$r)
+        $hz = 0
+        if ($ok -and $r -ge 1 -and $r -le 1000) { $hz = [int][Math]::Round($r) }
+        if (-not (Test-TcnDisplayMode $w $h $hz)) { $null = $skipped.Add(('{0}x{1}@{2}' -f $w, $h, $hz)); continue }
+        $key = '{0}x{1}@{2}' -f $w, $h, $hz
+        if (-not $seen[$key]) { $seen[$key] = $true; $null = $modes.Add(@($w, $h, $hz)) }
+        $null = $sizes.Add(@($w, $h))
+    }
+    foreach ($hz in $script:VirtualDisplayRates) {
+        foreach ($s in (@($sizes) + $script:VirtualDisplaySizes)) {
+            if ($modes.Count -ge $script:VirtualDisplayMaxModes) { break }
+            $key = '{0}x{1}@{2}' -f $s[0], $s[1], $hz
+            if ($seen[$key] -or -not (Test-TcnDisplayMode $s[0] $s[1] $hz)) { continue }
+            $seen[$key] = $true
+            $null = $modes.Add(@($s[0], $s[1], $hz))
+        }
+    }
+    return @{ Modes = @($modes); Skipped = @($skipped) }
+}
+
+# Numbers only, so nothing needs escaping.
+function New-TcnDisplaySettings {
+    param([object[]]$Modes)
+    $x = New-Object Text.StringBuilder
+    $null = $x.AppendLine('<?xml version="1.0" encoding="utf-8"?>')
+    $null = $x.AppendLine('<!-- Written by the tcnical Play agent for every session; edits are lost. -->')
+    $null = $x.AppendLine('<vdd_settings>')
+    $null = $x.AppendLine('<monitors><count>1</count></monitors>')
+    $null = $x.AppendLine('<gpu><friendlyname>default</friendlyname></gpu>')
+    $null = $x.AppendLine('<resolutions>')
+    foreach ($m in $Modes) { $null = $x.AppendLine(('<resolution><width>{0}</width><height>{1}</height><refresh_rate>{2}</refresh_rate></resolution>' -f $m[0], $m[1], $m[2])) }
+    $null = $x.AppendLine('</resolutions>')
+    $null = $x.AppendLine('<logging><SendLogsThroughPipe>false</SendLogsThroughPipe><logging>false</logging><debuglogging>false</debuglogging></logging>')
+    $null = $x.AppendLine('<colour><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><ColourFormat>RGB</ColourFormat></colour>')
+    $null = $x.AppendLine('<cursor><HardwareCursor>true</HardwareCursor><CursorMaxX>128</CursorMaxX><CursorMaxY>128</CursorMaxY><AlphaCursorSupport>true</AlphaCursorSupport><XorCursorSupportLevel>2</XorCursorSupportLevel></cursor>')
+    $null = $x.AppendLine('<edid><CustomEdid>false</CustomEdid><CustomDisplayId>false</CustomDisplayId><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride></edid>')
+    $null = $x.AppendLine('<iddcx><D3D12SwapChain>true</D3D12SwapChain><VirtualI2c>false</VirtualI2c><StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount></iddcx>')
+    $null = $x.AppendLine('</vdd_settings>')
+    return $x.ToString()
+}
+
+# Never throws: without the virtual display the session streams the normal one.
+function Enable-TcnVirtualDisplay {
+    param($Requested, $SessionId)
+    $r = [ordered]@{ enabled = $false; modes = 0; skipped = @(); error = $null }
+    try {
+        if (-not (Test-TcnVirtualDisplayInstalled)) { throw 'the virtual display is not installed on this PC, or is switched off in agent.config.json' }
+        $dev = Get-TcnVirtualDisplayDevice
+        if (-not $dev) { throw 'the virtual display device is missing; run install-virtual-display.ps1 -Action Install' }
+        $list = Get-TcnDisplayModes $Requested
+        $r.modes = $list.Modes.Count
+        $r.skipped = $list.Skipped
+        $xml = New-TcnDisplaySettings $list.Modes
+        $file = Join-Path $script:VirtualDisplayDir 'vdd_settings.xml'
+        $same = (Test-Path -LiteralPath $file) -and ([IO.File]::ReadAllText($file) -ceq $xml)
+        $on = ([string]$dev.Status -eq 'OK')
+        # A repeated prepare must not blank a running stream.
+        if (-not ($on -and $same)) {
+            if ($on) { $null = Disable-TcnVirtualDisplay }
+            if (-not $same) { [IO.File]::WriteAllText($file, $xml, (New-Object Text.UTF8Encoding($false))) }
+            Enable-PnpDevice -InstanceId $dev.InstanceId -Confirm:$false -ErrorAction Stop
+            $deadline = (Get-Date).AddSeconds(8)
+            do {
+                Start-Sleep -Milliseconds 400
+                $mon = @(Get-PnpDevice -Class Monitor -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'DISPLAY\MTT1337\*' })
+            } while ($mon.Count -eq 0 -and (Get-Date) -lt $deadline)
+            if ($mon.Count -eq 0) { throw 'Windows did not bring up the virtual monitor within 8 seconds' }
+        }
+        $r.enabled = $true
+    } catch {
+        $r.error = $_.Exception.Message
+        $null = Disable-TcnVirtualDisplay
+    }
+    Write-TcnLog $(if ($r.enabled) { 'info' } else { 'warn' }) ('Virtual display for session {0}: enabled={1} modes={2}{3}{4}.' -f $SessionId, $r.enabled, $r.modes, $(if ($r.skipped.Count) { ' skipped=' + ($r.skipped -join ',') } else { '' }), $(if ($r.error) { ' error=' + $r.error } else { '' }))
+    return $r
+}
+
+# $true when a display that was on has been turned off. Never throws.
+function Disable-TcnVirtualDisplay {
+    if (-not (Test-Path -LiteralPath $script:VirtualDisplayRegKey)) { return $false }
+    try {
+        $dev = Get-TcnVirtualDisplayDevice
+        if (-not $dev -or [string]$dev.Problem -eq 'CM_PROB_DISABLED') { return $false }
+        # The desktop compositor can hold the device for a moment.
+        for ($try = 1; $true; $try++) {
+            try { Disable-PnpDevice -InstanceId $dev.InstanceId -Confirm:$false -ErrorAction Stop; break }
+            catch { if ($try -ge 3) { throw }; Start-Sleep -Seconds 1 }
+        }
+        Write-TcnLog 'info' 'Virtual display turned off.'
+        return $true
+    } catch {
+        Write-TcnLog 'warn' ('Could not turn the virtual display off: {0}' -f $_.Exception.Message)
+        return $false
+    }
+}
+
 function Invoke-TcnSessionPrepare {
     param($Body)
     $username = Assert-TcnUsername (Get-TcnField $Body 'username')
@@ -1301,6 +1453,13 @@ function Invoke-TcnSessionPrepare {
         $null = Reset-TcnTabletMode -UserName $username -WasForced ([bool]($entry -and $entry.tabletMode))
     }
 
+    # Optional (agent 1.5+): before the sign-in, so the player's desktop starts
+    # with the display already there.
+    $displayResult = $null
+    $display = Get-TcnField $Body 'virtualDisplay'
+    if ($display) { $displayResult = Enable-TcnVirtualDisplay -Requested (Get-TcnField $display 'modes') -SessionId $sessionId }
+    else { $null = Disable-TcnVirtualDisplay }
+
     $switch = Switch-TcnConsoleUser -UserName $username -Password $password -Users $users
 
     # Optional (agent 1.1+): tablet/handheld helpers for the player's account.
@@ -1325,6 +1484,7 @@ function Invoke-TcnSessionPrepare {
         activeUser   = $(if ($switch.activeUser) { $switch.activeUser } else { $null })
         inputProfile = $inputResult
         tabletMode   = $tabletResult
+        virtualDisplay = $displayResult
     }
 }
 
@@ -1360,13 +1520,15 @@ function Invoke-TcnSessionTeardown {
         Start-TcnAdminLockWindow 120
     }
 
+    $displayOff = Disable-TcnVirtualDisplay
+
     if ($script:DisableBetweenSessions) {
         try { Disable-LocalUser -Name $username -ErrorAction Stop } catch { Write-TcnLog 'warn' ("Could not disable '{0}': {1}" -f $username, $_.Exception.Message) }
     }
     $users[$username].lastTeardownAt = ConvertTo-TcnIsoTime (Get-Date)
     Write-TcnUsers $users
     Write-TcnLog 'info' ("Teardown of '{0}' for session {1}: loggedOff={2}." -f $username, $sessionId, $loggedOff)
-    return [ordered]@{ ok = $true; loggedOff = $loggedOff; tabletModeReset = $tabletReset }
+    return [ordered]@{ ok = $true; loggedOff = $loggedOff; tabletModeReset = $tabletReset; virtualDisplayOff = $displayOff }
 }
 
 # -----------------------------------------------------------------------------
@@ -2280,7 +2442,7 @@ function Invoke-TcnHealth {
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
-        capabilities    = @('input-profile', 'tablet-mode', 'coop')
+        capabilities    = @('input-profile', 'tablet-mode', 'coop') + @(if (Test-TcnVirtualDisplayInstalled) { 'virtual-display' })
     }
 }
 
@@ -2483,6 +2645,9 @@ function Start-TcnAgent {
             }
         }
 
+        # Same for a virtual display left on.
+        if (-not (Read-TcnUsers).ContainsKey([string](Get-TcnConsoleUser).UserName)) { $null = Disable-TcnVirtualDisplay }
+
         # After Sunshine had time to start.
         if ($script:AppsEnabled) { $script:AppSyncAt = (Get-Date).AddSeconds(30) }
 
@@ -2605,6 +2770,11 @@ function Invoke-TcnSelfTest {
             foreach ($a in (Invoke-TcnAppSync -Preview)) { Write-Host ('[INFO] Sunshine app {0}: {1} ({2})' -f $a.name, $a.action, $a.reason) }
         } catch { & $warn 'Sunshine apps' $_.Exception.Message }
     } else { Write-Host '[INFO] Sunshine apps: off (apps.enabled)' }
+
+    if (Test-TcnVirtualDisplayInstalled) {
+        $vd = Get-TcnVirtualDisplayDevice
+        & $report ($null -ne $vd) 'virtual display device' $(if ($vd) { '{0} {1}' -f $vd.InstanceId, $vd.Problem } else { 'missing; run install-virtual-display.ps1 -Action Install' })
+    } else { Write-Host '[INFO] virtual display: not installed or off' }
 
     $rules = @(Get-NetFirewallRule -Group 'tcnical Play' -ErrorAction SilentlyContinue)
     & $report ($rules.Count -gt 0) 'firewall rules (group "tcnical Play")' ('{0} rule(s)' -f $rules.Count)

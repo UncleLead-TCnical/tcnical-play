@@ -15,6 +15,11 @@
  * prepare call carries `tabletMode: true` and agent 1.2+ turns on Windows 10
  * tablet mode, or on Windows 11 the slate posture plus touch settings, and
  * restores them at teardown. Older agents ignore the field.
+ *
+ * Virtual display (VIRTUAL_DISPLAY=true, docs/VIRTUAL_DISPLAY.md): the prepare
+ * call carries `virtualDisplay: { modes }` with the sizes from the player's
+ * Devices Profile, and agent 1.5+ turns on an HDR capable virtual monitor that
+ * offers them. Older agents and PCs without the driver ignore it.
  */
 import { unavailable } from '../lib/errors.js';
 import { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
@@ -60,9 +65,11 @@ export class WindowsHostPlatform {
    * Only send helper fields when host helpers are enabled: inputProfile when the
    * client reported one, tabletMode only when it is forced (never `false`, so
    * the payload of a normal session stays what older agents expect).
+   * virtualDisplay has its own switch.
    */
-  prepareFields({ inputProfile, tabletMode } = {}) {
-    if (!this.config.HOST_TOUCH_HELPERS || this.config.TABLET_HANDHELD_MODE === 'off') return {};
-    return { ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}) };
+  prepareFields({ inputProfile, tabletMode, displayModes } = {}) {
+    const display = this.config.VIRTUAL_DISPLAY ? { virtualDisplay: { modes: displayModes ?? [] } } : {};
+    if (!this.config.HOST_TOUCH_HELPERS || this.config.TABLET_HANDHELD_MODE === 'off') return display;
+    return { ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}), ...display };
   }
 }

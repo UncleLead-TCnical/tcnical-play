@@ -131,6 +131,14 @@ Order and safety:
 after an agent restart. Tests: `agent\tests\tablet-mode.tests.ps1` (any
 Windows PC, no admin; uses a throw-away `HKCU` key, never the real one).
 
+## Virtual display (agent 1.5)
+
+`GET /health` adds the capability `virtual-display` when
+`install-virtual-display.ps1` has been run. `/session/prepare` accepts
+`virtualDisplay: { modes: [{ width, height, refreshHz }] }` and turns on an HDR
+capable virtual monitor with those modes; teardown turns it off. Setup, limits
+and rollback: [VIRTUAL_DISPLAY.md](VIRTUAL_DISPLAY.md).
+
 ## Sunshine
 
 The agent calls Sunshine on `https://localhost:47990` with Basic auth,
