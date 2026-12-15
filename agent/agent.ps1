@@ -17,7 +17,7 @@
 
     Endpoints:
         GET  /health
-        POST /session/prepare     { sessionId, username, displayName, inputProfile?, tabletMode?, virtualDisplay? }
+        POST /session/prepare     { sessionId, username, displayName, inputProfile?, tabletMode?, virtualDisplay?, colorProfile? }
         POST /session/teardown    { sessionId, username }
         POST /sunshine/pair       { sessionId, pin, clientName }
         POST /sunshine/unpair     { sessionId, mode, clientUuid, clientName }
@@ -76,7 +76,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.5.0'
+$AgentVersion = '1.6.0'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'agent.config.json' }
 
 # Shared test vectors. server/test/agent-contract.test.js recomputes these with
@@ -1390,6 +1390,184 @@ function Disable-TcnVirtualDisplay {
     }
 }
 
+# -----------------------------------------------------------------------------
+# HDR/SDR colour profiles (agent 1.6, docs/HDR_COLOR_PROFILES.md)
+# -----------------------------------------------------------------------------
+# What the PC can show is read from the EDID of every monitor Windows has, in
+# the registry: that works from session 0 as SYSTEM, where the DisplayConfig
+# API sees no desktop. HDR = the CTA-861 HDR static metadata block lists the
+# SMPTE ST 2084 (PQ) transfer function. The older "advanced colour supported"
+# flag is not used: it is also true for wide-gamut SDR screens (PC1's UGREEN
+# dummy). The virtual display (MTT1337) is HDR10 capable whenever it is used.
+# Nothing here switches HDR: Sunshine (dd_hdr_option = auto) does that when
+# the stream starts, following the Moonlight client.
+$script:VirtualMonitorPattern = 'DISPLAY\MTT1337\*'
+$script:DisplayCapsTtlSeconds = 60
+$script:DisplayCapsCache = $null
+$script:ColorModes = @('auto', 'hdr', 'sdr')
+
+# 50 * 2^(cv/32) nits (CTA-861-G 7.5.13), rounded.
+function ConvertFrom-TcnLuminanceCode {
+    param([int]$Code)
+    if ($Code -le 0) { return $null }
+    return [int][Math]::Round(50 * [Math]::Pow(2, $Code / 32.0))
+}
+
+# Pure: EDID bytes -> what the screen says about itself. Never throws; $null for
+# anything that is not an EDID.
+function ConvertFrom-TcnEdid {
+    param([byte[]]$Bytes)
+    if (-not $Bytes -or $Bytes.Length -lt 128) { return $null }
+    $header = @(0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00)
+    for ($i = 0; $i -lt 8; $i++) { if ($Bytes[$i] -ne $header[$i]) { return $null } }
+    $r = [ordered]@{ name = $null; width = $null; height = $null; refreshHz = $null; hdr = $false; hlg = $false; bt2020 = $false; maxLuminance = $null; cta = $false }
+    foreach ($off in 54, 72, 90, 108) {
+        $clock = [int]$Bytes[$off] + 256 * [int]$Bytes[$off + 1]
+        if ($clock -gt 0) {
+            if ($null -ne $r.width) { continue }
+            $hAct = [int]$Bytes[$off + 2] + 16 * ([int]$Bytes[$off + 4] -band 0xF0)
+            $hBlank = [int]$Bytes[$off + 3] + 256 * ([int]$Bytes[$off + 4] -band 0x0F)
+            $vAct = [int]$Bytes[$off + 5] + 16 * ([int]$Bytes[$off + 7] -band 0xF0)
+            $vBlank = [int]$Bytes[$off + 6] + 256 * ([int]$Bytes[$off + 7] -band 0x0F)
+            if ($hAct -gt 0 -and $vAct -gt 0) {
+                $r.width = $hAct; $r.height = $vAct
+                $r.refreshHz = [Math]::Round(($clock * 10000.0) / (($hAct + $hBlank) * ($vAct + $vBlank)), 2)
+            }
+        } elseif ($Bytes[$off + 3] -eq 0xFC) {
+            $text = -join ($Bytes[($off + 5)..($off + 17)] | ForEach-Object { [char]$_ })
+            $r.name = ($text -split "`n")[0].Trim()
+        }
+    }
+    $count = [Math]::Min([int]$Bytes[126], [int][Math]::Floor($Bytes.Length / 128) - 1)
+    for ($e = 1; $e -le $count; $e++) {
+        $b = $e * 128
+        if ($Bytes[$b] -ne 0x02) { continue }   # CTA-861 only; DisplayID HDR blocks are not read
+        $r.cta = $true
+        $end = [Math]::Min([int]$Bytes[$b + 2], 127)
+        $p = 4
+        while ($p -lt $end) {
+            $tag = ([int]$Bytes[$b + $p] -shr 5) -band 0x07
+            $len = [int]$Bytes[$b + $p] -band 0x1F
+            if ($len -eq 0 -or ($p + $len) -ge 128) { break }
+            if ($tag -eq 7 -and $len -ge 2) {
+                $ext = [int]$Bytes[$b + $p + 1]
+                if ($ext -eq 6 -and $len -ge 3) {
+                    $eotf = [int]$Bytes[$b + $p + 2]
+                    $r.hdr = (($eotf -band 0x04) -ne 0)
+                    $r.hlg = (($eotf -band 0x08) -ne 0)
+                    if ($len -ge 4) { $r.maxLuminance = ConvertFrom-TcnLuminanceCode ([int]$Bytes[$b + $p + 4]) }
+                } elseif ($ext -eq 5 -and $len -ge 2) {
+                    $r.bt2020 = (([int]$Bytes[$b + $p + 2] -band 0xE0) -ne 0)
+                }
+            }
+            $p += $len + 1
+        }
+    }
+    return $r
+}
+
+# Monitors Windows has now, with their EDID. Cached for a minute: GET /health runs on every heartbeat.
+function Get-TcnDisplayCaps {
+    param([switch]$Fresh)
+    $now = Get-Date
+    if (-not $Fresh -and $script:DisplayCapsCache -and ($now - $script:DisplayCapsCache.At).TotalSeconds -lt $script:DisplayCapsTtlSeconds) {
+        return $script:DisplayCapsCache.Caps
+    }
+    $outputs = New-Object Collections.ArrayList
+    $error1 = $null
+    try {
+        foreach ($m in @(Get-PnpDevice -Class Monitor -Status OK -ErrorAction SilentlyContinue)) {
+            if (-not $m) { continue }
+            $virtual = ([string]$m.InstanceId -like $script:VirtualMonitorPattern)
+            $edid = $null
+            try {
+                $key = 'HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters' -f $m.InstanceId
+                $raw = (Get-ItemProperty -LiteralPath $key -Name EDID -ErrorAction Stop).EDID
+                $edid = ConvertFrom-TcnEdid ([byte[]]$raw)
+            } catch { $edid = $null }
+            $null = $outputs.Add([ordered]@{
+                    name         = $(if ($edid -and $edid.name) { $edid.name } else { [string]$m.FriendlyName })
+                    virtual      = $virtual
+                    edid         = ($null -ne $edid)
+                    hdr          = $(if ($virtual) { $true } elseif ($edid) { [bool]$edid.hdr } else { $null })
+                    bt2020       = $(if ($edid) { [bool]$edid.bt2020 } else { $null })
+                    maxLuminance = $(if ($edid) { $edid.maxLuminance } else { $null })
+                    width        = $(if ($edid) { $edid.width } else { $null })
+                    height       = $(if ($edid) { $edid.height } else { $null })
+                    refreshHz    = $(if ($edid) { $edid.refreshHz } else { $null })
+                })
+        }
+    } catch { $error1 = $_.Exception.Message }
+    $physical = @($outputs | Where-Object { -not $_.virtual })
+    # true: a physical display can do HDR; false: none can (or there is none); null: unreadable.
+    $hdrCapable = $null
+    if (@($physical | Where-Object { $_.hdr -eq $true }).Count -gt 0) { $hdrCapable = $true }
+    elseif (-not $error1 -and @($physical | Where-Object { $null -eq $_.hdr }).Count -eq 0) { $hdrCapable = $false }
+    $caps = [ordered]@{
+        hdrCapable     = $hdrCapable
+        outputs        = @($outputs)
+        virtualDisplay = [ordered]@{ installed = [bool](Test-TcnVirtualDisplayInstalled); hdr = [bool](Test-TcnVirtualDisplayInstalled) }
+        error          = $error1
+    }
+    $script:DisplayCapsCache = @{ At = $now; Caps = $caps }
+    return $caps
+}
+
+# Same rules as server/src/lib/colorProfile.js resolveColor(); agent/tests/color-profile.tests.ps1
+# runs the same table as server/test/color-profiles.test.js.
+function Resolve-TcnColor {
+    param([string]$Mode, $ClientHdr, $HostHdr)
+    if ($script:ColorModes -notcontains $Mode) { $Mode = 'auto' }
+    if ($ClientHdr -isnot [bool]) { $ClientHdr = $null }
+    if ($HostHdr -isnot [bool]) { $HostHdr = $null }
+    $warnings = New-Object Collections.ArrayList
+    $out = { param($e, $why) [ordered]@{ mode = $Mode; effective = $e; reason = $why; warnings = @($warnings) } }
+    if ($Mode -eq 'sdr') { return (& $out 'sdr' 'chosen-sdr') }
+    if ($HostHdr -eq $false) {
+        if ($Mode -eq 'hdr' -or $ClientHdr -eq $true) { $null = $warnings.Add('host-sdr-only') }
+        return (& $out 'sdr' 'host-sdr-only')
+    }
+    if ($Mode -eq 'hdr') {
+        if ($ClientHdr -eq $false) { $null = $warnings.Add('hdr-unconfirmed') }
+        if ($null -eq $HostHdr) { $null = $warnings.Add('host-unknown') }
+        return (& $out 'hdr' $(if ($ClientHdr -eq $false) { 'hdr-unconfirmed' } else { 'chosen-hdr' }))
+    }
+    if ($ClientHdr -eq $true) {
+        if ($null -eq $HostHdr) { $null = $warnings.Add('host-unknown') }
+        return (& $out 'hdr' 'auto-hdr')
+    }
+    if ($ClientHdr -eq $false) { return (& $out 'sdr' 'client-sdr') }
+    return (& $out 'follow-client' 'client-unknown')
+}
+
+# /session/prepare "colorProfile": checked against a fresh look at the PC. Never
+# throws; changes nothing on the PC. The answer replaces the portal's guess.
+function Invoke-TcnColorProfile {
+    param($Requested, $DisplayResult, $SessionId)
+    try {
+        $caps = Get-TcnDisplayCaps -Fresh
+        $virtualOn = [bool]($DisplayResult -and $DisplayResult.enabled)
+        $hostHdr = $(if ($virtualOn) { $true } else { $caps.hdrCapable })
+        $r = Resolve-TcnColor -Mode ([string](Get-TcnField $Requested 'mode')) -ClientHdr (Get-TcnField $Requested 'clientHdr') -HostHdr $hostHdr
+        $r.hostHdr = $hostHdr
+        $r.virtualDisplay = $virtualOn
+        $r.outputs = @($caps.outputs | ForEach-Object { '{0}{1}' -f $_.name, $(if ($_.hdr) { ' (HDR)' } elseif ($_.hdr -eq $false) { ' (SDR)' } else { '' }) })
+        # Advisory values for the player (game HDR calibration); not applied to Windows.
+        foreach ($k in @(@('hdrPeakNits', 100, 10000), @('sdrWhiteNits', 80, 480))) {
+            $v = Get-TcnField $Requested $k[0]
+            if ($null -ne $v) {
+                $n = 0
+                if ([int]::TryParse([string]$v, [ref]$n) -and $n -ge $k[1] -and $n -le $k[2]) { $r[$k[0]] = $n } else { $r.warnings = @($r.warnings) + @('bad-' + $k[0]) }
+            }
+        }
+        Write-TcnLog 'info' ('Colour profile for session {0}: mode={1} effective={2} reason={3} hostHdr={4}{5}.' -f $SessionId, $r.mode, $r.effective, $r.reason, $hostHdr, $(if ($r.warnings.Count) { ' warnings=' + ($r.warnings -join ',') } else { '' }))
+        return $r
+    } catch {
+        Write-TcnLog 'warn' ('Colour profile for session {0} not checked: {1}' -f $SessionId, $_.Exception.Message)
+        return $null
+    }
+}
+
 function Invoke-TcnSessionPrepare {
     param($Body)
     $username = Assert-TcnUsername (Get-TcnField $Body 'username')
@@ -1460,6 +1638,11 @@ function Invoke-TcnSessionPrepare {
     if ($display) { $displayResult = Enable-TcnVirtualDisplay -Requested (Get-TcnField $display 'modes') -SessionId $sessionId }
     else { $null = Disable-TcnVirtualDisplay }
 
+    # Optional (agent 1.6+): after the virtual display, which changes what the PC can show.
+    $colorResult = $null
+    $color = Get-TcnField $Body 'colorProfile'
+    if ($color) { $colorResult = Invoke-TcnColorProfile -Requested $color -DisplayResult $displayResult -SessionId $sessionId }
+
     $switch = Switch-TcnConsoleUser -UserName $username -Password $password -Users $users
 
     # Optional (agent 1.1+): tablet/handheld helpers for the player's account.
@@ -1485,6 +1668,7 @@ function Invoke-TcnSessionPrepare {
         inputProfile = $inputResult
         tabletMode   = $tabletResult
         virtualDisplay = $displayResult
+        colorProfile = $colorResult
     }
 }
 
@@ -2442,7 +2626,8 @@ function Invoke-TcnHealth {
         activeUser      = $activeUser
         idleSeconds     = $idle
         pendingShutdown = $pending
-        capabilities    = @('input-profile', 'tablet-mode', 'coop') + @(if (Test-TcnVirtualDisplayInstalled) { 'virtual-display' })
+        capabilities    = @('input-profile', 'tablet-mode', 'coop', 'color-profile') + @(if (Test-TcnVirtualDisplayInstalled) { 'virtual-display' })
+        display         = $(try { Get-TcnDisplayCaps } catch { [ordered]@{ hdrCapable = $null; outputs = @(); error = $_.Exception.Message } })
     }
 }
 
@@ -2775,6 +2960,15 @@ function Invoke-TcnSelfTest {
         $vd = Get-TcnVirtualDisplayDevice
         & $report ($null -ne $vd) 'virtual display device' $(if ($vd) { '{0} {1}' -f $vd.InstanceId, $vd.Problem } else { 'missing; run install-virtual-display.ps1 -Action Install' })
     } else { Write-Host '[INFO] virtual display: not installed or off' }
+
+    try {
+        $caps = Get-TcnDisplayCaps -Fresh
+        foreach ($o in $caps.outputs) {
+            Write-Host ('[INFO] display {0}: {1}x{2} @ {3} Hz, HDR {4}, BT.2020 {5}, peak {6} nits{7}' -f $o.name, $o.width, $o.height, $o.refreshHz, $o.hdr, $o.bt2020, $o.maxLuminance, $(if ($o.virtual) { ' (virtual)' } else { '' }))
+        }
+        & $report ($null -ne $caps.hdrCapable) 'display HDR detection (EDID)' ('hdrCapable={0}{1}' -f $caps.hdrCapable, $(if ($caps.error) { ' error=' + $caps.error } else { '' }))
+        if ($caps.hdrCapable -eq $false) { Write-Host ('[INFO] HDR: SDR only{0}' -f $(if ($caps.virtualDisplay.installed) { '; the virtual display adds HDR when VIRTUAL_DISPLAY=true' } else { '; an HDR dummy plug or install-virtual-display.ps1 adds HDR' })) }
+    } catch { & $warn 'display HDR detection (EDID)' $_.Exception.Message }
 
     $rules = @(Get-NetFirewallRule -Group 'tcnical Play' -ErrorAction SilentlyContinue)
     & $report ($rules.Count -gt 0) 'firewall rules (group "tcnical Play")' ('{0} rule(s)' -f $rules.Count)

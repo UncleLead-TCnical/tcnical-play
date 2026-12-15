@@ -37,7 +37,8 @@ import { minutes } from '../lib/time.js';
 import { toUserSnapshot } from './users.js';
 import { toPcSnapshot } from './pcs.js';
 import { toBookingSnapshot } from './bookings.js';
-import { createPlatforms, hostPlatformFor, normalizeInputProfile } from '../platform/index.js';
+import { CAP_VIRTUAL_DISPLAY, createPlatforms, hostPlatformFor, normalizeInputProfile, reportedCapabilities } from '../platform/index.js';
+import { colorPrepareField, hostHdrFrom, resolveColor } from '../lib/colorProfile.js';
 
 /** Short tunnel/file name for a session: "<windows username><session id>.conf". */
 function sessionConfigFileName(s, u, pc) {
@@ -45,6 +46,16 @@ function sessionConfigFileName(s, u, pc) {
 }
 
 const LIVE = ['provisioning', 'active', 'ending'];
+
+/** Stored JSON column -> object; null when empty or unreadable. */
+function parseJson(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 const EARLY_START_MINUTES = 5;
 const MAX_PIN_ATTEMPTS = 5;
 
@@ -76,15 +87,45 @@ export class SessionService {
     this.inflight = new Map();
   }
 
-  /** Screen modes from the player's Devices Profile ([] without that module). Never blocks a session. */
-  #displayModes(userId) {
+  /** Screen modes from the player's Devices Profile ([] without that module); the session's device first. Never blocks a session. */
+  #displayModes(userId, deviceProfileId) {
     if (!this.config.VIRTUAL_DISPLAY) return [];
     try {
-      return this.registry.tryService('deviceDisplays')?.modesFor(userId) ?? [];
+      return this.registry.tryService('deviceDisplays')?.modesFor(userId, deviceProfileId) ?? [];
     } catch (err) {
       this.logger?.warn?.({ err: err?.message }, 'could not read the device profiles');
       return [];
     }
+  }
+
+  /**
+   * HDR/SDR colour profile for a session (docs/HDR_COLOR_PROFILES.md): the
+   * chosen device's profile resolved against the PC's last heartbeat. Never
+   * throws and never blocks a session.
+   * @returns {{ profile: object|null, resolved: object, field: object }}
+   */
+  #colorProfile(s, pc) {
+    let profile = null;
+    try {
+      profile = this.registry.tryService('deviceDisplays')?.colorFor?.(s.user_id, s.device_profile_id ?? null) ?? null;
+    } catch (err) {
+      this.logger?.warn?.({ err: err?.message }, 'could not read the colour profile');
+    }
+    let health = null;
+    try {
+      health = pc.last_heartbeat ? JSON.parse(pc.last_heartbeat) : null;
+    } catch {
+      health = null;
+    }
+    const virtualDisplay = Boolean(this.config.VIRTUAL_DISPLAY) && reportedCapabilities(health).includes(CAP_VIRTUAL_DISPLAY);
+    const hostHdr = hostHdrFrom(health, { virtualDisplay });
+    const resolved = resolveColor(profile, hostHdr);
+    return {
+      profile,
+      health,
+      stored: { ...resolved, hostHdr, ...(profile ? { device: profile.name } : {}) },
+      field: colorPrepareField(profile, resolved),
+    };
   }
 
   // ---- Reads ------------------------------------------------------------------
@@ -130,6 +171,8 @@ export class SessionService {
       windowsUsername: owner ? s.windows_username ?? u?.windows_username ?? null : null,
       inputProfile: s.input_profile ?? null,
       forceTabletMode: s.tablet_mode === 1,
+      deviceProfileId: s.device_profile_id ?? null,
+      colorProfile: parseJson(s.color_profile),
       revocation: viewer?.role === 'admin'
         ? {
             firewallRevokedAt: s.firewall_revoked_at,
@@ -185,7 +228,7 @@ export class SessionService {
    * Start the session for a booking. Returns immediately with status
    * 'provisioning'; the result arrives via SSE (or `whenProvisioned(id)`).
    */
-  async start({ bookingId, user, clientProfile, forceTabletMode }) {
+  async start({ bookingId, user, clientProfile, forceTabletMode, deviceProfileId }) {
     const booking = this.bookings.getOrThrow(bookingId);
     if (booking.user_id !== user.id && user.role !== 'admin') throw forbidden('This is not your booking.');
     const owner = booking.user_id === user.id ? user : this.users.getOrThrow(booking.user_id);
@@ -238,10 +281,11 @@ export class SessionService {
       const id = Number(
         this.db
           .prepare(
-            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, vpn_profile_id, windows_username, input_profile, tablet_mode, created_at, updated_at)
-             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO sessions (booking_id, user_id, pc_id, status, ends_at, wg_peer_ip, vpn_profile_id, windows_username, input_profile, tablet_mode, device_profile_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, profile?.id ?? null, owner.windows_username, inputProfile, tabletMode, now, now).lastInsertRowid,
+          .run(booking.id, owner.id, pc.id, booking.ends_at, ip, profile?.id ?? null, owner.windows_username, inputProfile, tabletMode, deviceProfileId ?? null, now, now)
+          .lastInsertRowid,
       );
       const peerName = profile ? null : `tcnical-s${id}-${pc.slug}`.slice(0, 64);
       this.db
@@ -275,13 +319,16 @@ export class SessionService {
   }
 
   /** Create an instant booking and start it ("Connect Now"). */
-  async connectNow({ user, pcId, durationMinutes, clientProfile, forceTabletMode }) {
+  async connectNow({ user, pcId, durationMinutes, clientProfile, forceTabletMode, deviceProfileId }) {
     if (!user.windows_display_name) {
       throw conflict('NEEDS_DISPLAY_NAME', 'Choose the name for your Windows account before your first session.');
     }
     const booking = await this.bookings.createInstant({ user, pcId, durationMinutes });
     try {
-      return { booking: this.bookings.dto(booking.id, user), session: await this.start({ bookingId: booking.id, user, clientProfile, forceTabletMode }) };
+      return {
+        booking: this.bookings.dto(booking.id, user),
+        session: await this.start({ bookingId: booking.id, user, clientProfile, forceTabletMode, deviceProfileId }),
+      };
     } catch (err) {
       await this.bookings.cancel(booking.id, user, { reason: 'session_start_refused' }).catch(() => undefined);
       throw err;
@@ -338,6 +385,8 @@ export class SessionService {
 
       // 5. Windows account.
       this.notifier.push(s.user_id, 'session_progress', { sessionId, step: 'account', message: `Preparing ${user.windows_display_name}'s Windows account…` });
+      const color = this.#colorProfile(s, pc);
+      this.#touch(sessionId, { color_profile: JSON.stringify(color.stored) });
       const prep = await this.agent.prepareSession(pc, {
         sessionId,
         username: user.windows_username,
@@ -345,16 +394,30 @@ export class SessionService {
         ...hostPlatformFor(this.platforms, pc).prepareFields({
           inputProfile: s.input_profile,
           tabletMode: s.tablet_mode === 1,
-          displayModes: this.#displayModes(s.user_id),
+          displayModes: this.#displayModes(s.user_id, s.device_profile_id),
+          colorProfile: color.field,
+          health: color.health,
         }),
       });
       this.#touch(sessionId, { windows_username: prep.username ?? user.windows_username });
+      // Agent 1.6 checks the request against its own, fresh detection: its answer wins.
+      if (prep.colorProfile && typeof prep.colorProfile === 'object') {
+        const a = prep.colorProfile;
+        const merged = { ...color.stored };
+        if (['hdr', 'sdr', 'follow-client'].includes(a.effective)) merged.effective = a.effective;
+        if (typeof a.reason === 'string') merged.reason = a.reason.slice(0, 40);
+        if (Array.isArray(a.warnings)) merged.warnings = a.warnings.filter((w) => typeof w === 'string').map((w) => w.slice(0, 40)).slice(0, 8);
+        if (typeof a.hostHdr === 'boolean') merged.hostHdr = a.hostHdr;
+        merged.checkedByHost = true;
+        this.#touch(sessionId, { color_profile: JSON.stringify(merged) });
+      }
       step('agent_prepared', {
         username: prep.username ?? user.windows_username,
         created: Boolean(prep.created),
         ...(prep.inputProfile ? { inputProfile: prep.inputProfile } : {}),
         ...(prep.tabletMode ? { tabletMode: prep.tabletMode } : {}),
         ...(prep.virtualDisplay ? { virtualDisplay: prep.virtualDisplay } : {}),
+        colorProfile: parseJson(this.get(sessionId).color_profile),
       });
 
       // 6. Live. The booking may have been shortened/ended while we worked.

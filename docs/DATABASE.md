@@ -7,7 +7,8 @@ migrations, online backups with `sqlite3 <db> ".backup <file>"`.
 - Core schema: `server/src/db/migrations/001_core.sql`, `002_session_end_source.sql` (why a session's end moved: booking/quota/admin; PIN attempts)
 - Wake-on-LAN & Power: `server/src/plugins/wol-power/migrations/001_power.sql`
 - Playtime & Quota: `server/src/plugins/playtime-quota/migrations/001_playtime.sql`
-- Devices Profile: `server/src/plugins/device-profiles/migrations/001_device_profiles.sql`
+- Devices Profile: `server/src/plugins/device-profiles/migrations/001_device_profiles.sql`, `002_color_profiles.sql` (HDR/SDR colour profile per device)
+- Core `007_session_display.sql`: `sessions.device_profile_id` and `sessions.color_profile` (HDR_COLOR_PROFILES.md)
 
 Conventions: timestamps are UTC unix **milliseconds**; `_enc` columns hold
 AES-256-GCM ciphertext (`APP_ENCRYPTION_KEY`, purpose-bound); tables are
@@ -104,7 +105,9 @@ occupy the calendar.
 **device-profiles**
 - `device_profiles_items`: a user's devices with resolution and refresh rate
   (names unique per user; also the modes of the virtual display with
-  `VIRTUAL_DISPLAY=true`).
+  `VIRTUAL_DISPLAY=true`), and the HDR/SDR colour profile: `color_mode`,
+  `hdr_peak_nits`, `sdr_white_nits`, and what Auto-Detect found
+  (`client_hdr`, `client_gamut`, `detected_at`).
 
 ## Commands
 

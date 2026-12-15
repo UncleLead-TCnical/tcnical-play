@@ -112,7 +112,7 @@ describe('Devices Profile form', () => {
     await open();
     const box = screen.getByRole('combobox', { name: 'Resolution' });
     fireEvent.click(box);
-    expect(screen.getAllByRole('option')).toHaveLength(RESOLUTIONS.length); // full list before typing
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(RESOLUTIONS.length); // full list before typing
     fireEvent.change(box, { target: { value: '4k' } });
     fireEvent.click(screen.getByRole('option', { name: /3840 × 2160/ }));
     expect(box.value).toBe('3840x2160');
@@ -152,7 +152,15 @@ describe('Devices Profile form', () => {
     expect(screen.getByRole('combobox', { name: 'Refresh rate (Hz)' }).value).toBe('59.94');
     fireEvent.click(save);
     expect(await screen.findByText('this device')).toBeTruthy();
-    expect(api.calls.find((c) => c.method === 'POST').body).toEqual({ name: 'Tab', width: 2800, height: 1752, refreshHz: 59.94 });
+    expect(api.calls.find((c) => c.method === 'POST').body).toEqual({
+      name: 'Tab',
+      width: 2800,
+      height: 1752,
+      refreshHz: 59.94,
+      colorMode: 'auto',
+      hdrPeakNits: null,
+      sdrWhiteNits: null,
+    });
     expect(level()).toBe('elevated'); // stays visible in the list, for this device
   });
 
