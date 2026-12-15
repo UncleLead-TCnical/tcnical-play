@@ -35,6 +35,9 @@
     "exclude": [],
     "paths": {}
   },
+  "virtualDisplay": {
+    "enabled": true
+  },
   "power": {
     "maxDelaySeconds": 86400,
     "showNotice": true

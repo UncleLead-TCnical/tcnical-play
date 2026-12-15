@@ -14,7 +14,7 @@
  *   capabilities(health)                string[] the host reported (from GET /health), [] if unknown
  *   supportsInputProfile(health)        boolean: host can apply tablet/handheld helpers
  *   supportsTabletMode(health)          boolean: host can force the OS tablet mode
- *   prepareFields({ inputProfile, tabletMode })
+ *   prepareFields({ inputProfile, tabletMode, displayModes })
  *                                       extra body fields for the session-prepare call;
  *                                       {} when nothing should be sent (keeps old agents' payload)
  *
@@ -25,7 +25,7 @@ import { WindowsHostPlatform } from './windows.js';
 import { LinuxHostPlatform } from './linux.js';
 import { INPUT_PROFILES } from './constants.js';
 
-export { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
+export { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, CAP_VIRTUAL_DISPLAY, HOST_OS, INPUT_PROFILES, reportedCapabilities } from './constants.js';
 
 /** One platform instance per OS, sharing the loaded config. */
 export function createPlatforms(config) {

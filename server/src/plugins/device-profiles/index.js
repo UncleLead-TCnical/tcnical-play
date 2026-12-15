@@ -5,8 +5,9 @@
  * resolution and refresh rate of each. The web half rates the load of a
  * display and highlights the gaming performance notice (displayLoad.js).
  *
- * Advisory only: nothing here changes Moonlight, Sunshine, the agent, the VPN
- * or a session. The module has no hooks and no jobs.
+ * Nothing here changes Moonlight, Sunshine, the VPN or a running session. With
+ * VIRTUAL_DISPLAY=true the session service reads the saved modes through the
+ * `deviceDisplays` service, so the gaming PC's virtual display offers them.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +42,18 @@ export default definePlugin({
   description: 'Saved resolution and refresh rate per device, with a performance notice that highlights demanding displays.',
   priority: 30,
   migrationsDir: path.join(here, 'migrations'),
+
+  hooks: {
+    async onRegister(ctx) {
+      ctx.services.provide('deviceDisplays', {
+        /** Most recently changed first: that one becomes the preferred mode. */
+        modesFor: (userId) =>
+          ctx.db
+            .prepare('SELECT width, height, refresh_hz AS refreshHz FROM device_profiles_items WHERE user_id = ? ORDER BY updated_at DESC, id DESC')
+            .all(userId),
+      });
+    },
+  },
 
   routes(app, ctx) {
     const guard = { preHandler: requireApproved };

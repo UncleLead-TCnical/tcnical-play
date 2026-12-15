@@ -103,7 +103,8 @@ occupy the calendar.
 
 **device-profiles**
 - `device_profiles_items`: a user's devices with resolution and refresh rate
-  (advisory; names unique per user).
+  (names unique per user; also the modes of the virtual display with
+  `VIRTUAL_DISPLAY=true`).
 
 ## Commands
 

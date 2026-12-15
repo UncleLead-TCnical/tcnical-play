@@ -70,10 +70,18 @@ export class AgentAdapter {
 
   /**
    * inputProfile ('standard' | 'tablet', agent 1.1+) and tabletMode (true, agent
-   * 1.2+) are sent only when the platform asks for them.
+   * 1.2+) and virtualDisplay ({ modes }, agent 1.5+) are sent only when the
+   * platform asks for them.
    */
-  prepareSession(pc, { sessionId, username, displayName, inputProfile, tabletMode }) {
-    const body = { sessionId, username, displayName, ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}) };
+  prepareSession(pc, { sessionId, username, displayName, inputProfile, tabletMode, virtualDisplay }) {
+    const body = {
+      sessionId,
+      username,
+      displayName,
+      ...(inputProfile ? { inputProfile } : {}),
+      ...(tabletMode ? { tabletMode: true } : {}),
+      ...(virtualDisplay ? { virtualDisplay } : {}),
+    };
     return this.call(pc, 'POST', '/session/prepare', body, { timeoutMs: 30_000 });
   }
 
