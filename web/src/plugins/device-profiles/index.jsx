@@ -8,7 +8,11 @@
  * API (docs/API.md, /api/plugins/device-profiles): GET/POST /profiles, PUT/DELETE /profiles/:id
  *
  * Which profile belongs to the browser in use is remembered in that browser
- * only, so a tablet and a desktop on one account each show their own.
+ * only, so a tablet and a desktop on one account each show their own
+ * (lib/thisDevice.js); session starts send it as `deviceProfileId`.
+ *
+ * Each device also has an HDR/SDR colour profile and an Auto-Detect button
+ * (ColorSettings.jsx, docs/HDR_COLOR_PROFILES.md).
  */
 import { useState } from 'react';
 import { webPlugins } from '../../core/pluginRegistry.js';
@@ -18,40 +22,39 @@ import { useAction, useAsync } from '../../lib/hooks.js';
 import ComboBox from './ComboBox.jsx';
 import PerformanceNotice, { LOOK } from './PerformanceNotice.jsx';
 import { assessDisplay, formatDisplay, parseRefresh, parseResolution, REFRESH_RATES, RESOLUTIONS } from './displayLoad.js';
+import { AutoDetectButton, ColorFields, ColorNotice, colorBadge, DetectionSummary, useColorForm } from './ColorSettings.jsx';
+import { resolveColor } from './colorProfile.js';
+import { readThisDevice, writeThisDevice } from '../../lib/thisDevice.js';
 
 export const PLUGIN_ID = 'device-profiles';
-const storageKey = (user) => `tcnical.thisDevice.${user?.id}`;
-
-function readThisDevice(user) {
-  try {
-    return Number(localStorage.getItem(storageKey(user))) || null;
-  } catch {
-    return null; // storage blocked (private mode)
-  }
-}
 
 function useThisDevice(user) {
   const [id, setId] = useState(() => readThisDevice(user));
   const choose = (next) => {
     setId(next);
-    try {
-      localStorage.setItem(storageKey(user), String(next));
-    } catch {
-      /* storage blocked: the choice lasts until the page closes */
-    }
+    writeThisDevice(user, next);
   };
   return [id, choose];
 }
 
-function ProfileForm({ profile, plugin, api, onSaved, onCancel }) {
+function ProfileForm({ profile, plugin, api, onSaved, onCancel, detect }) {
   const [name, setName] = useState(profile?.name ?? '');
   const [sizeText, setSizeText] = useState(profile ? `${profile.width}x${profile.height}` : '1920x1080');
   const [hzText, setHzText] = useState(String(profile?.refreshHz ?? 60));
+  const color = useColorForm(profile?.color);
+  const [detection, setDetection] = useState(null);
   const { busy, error, run } = useAction();
 
   const size = parseResolution(sizeText);
   const refreshHz = parseRefresh(hzText);
-  const ready = Boolean(name.trim() && size && refreshHz);
+  const ready = Boolean(name.trim() && size && refreshHz && color.valid);
+
+  function detected(result) {
+    setDetection(result);
+    if (result.width && result.height && parseResolution(`${result.width}x${result.height}`)) setSizeText(`${result.width}x${result.height}`);
+    if (result.refreshHz && parseRefresh(String(result.refreshHz))) setHzText(String(result.refreshHz));
+    color.setDetected({ hdr: result.hdr, gamut: result.gamut });
+  }
 
   function changeSize(text) {
     const parsed = parseResolution(text);
@@ -62,7 +65,7 @@ function ProfileForm({ profile, plugin, api, onSaved, onCancel }) {
   async function submit(e) {
     e.preventDefault();
     if (!ready) return;
-    const body = { name: name.trim(), width: size.width, height: size.height, refreshHz };
+    const body = { name: name.trim(), width: size.width, height: size.height, refreshHz, ...color.body() };
     try {
       const res = await run(() => (profile ? api.put(`${plugin.apiBase}/profiles/${profile.id}`, body) : api.post(`${plugin.apiBase}/profiles`, body)));
       onSaved(res.profile);
@@ -76,6 +79,8 @@ function ProfileForm({ profile, plugin, api, onSaved, onCancel }) {
       <Field label="Device name">
         <input className="input" value={name} maxLength={40} placeholder="e.g. Living room tablet" onChange={(e) => setName(e.target.value)} />
       </Field>
+      <AutoDetectButton onDetected={detected} detect={detect} />
+      <DetectionSummary result={detection} />
       <div className="form-grid">
         <ComboBox
           label="Resolution"
@@ -98,6 +103,8 @@ function ProfileForm({ profile, plugin, api, onSaved, onCancel }) {
         />
       </div>
       <PerformanceNotice display={{ width: size?.width, height: size?.height, refreshHz }} />
+      <ColorFields form={color} />
+      <ColorNotice title="Colour on this device" resolved={resolveColor({ mode: color.mode, clientHdr: color.client.hdr }, null)} />
       <ErrorAlert error={error} />
       <div className="row">
         <Button type="submit" variant="primary" loading={busy} disabled={!ready}>
@@ -116,6 +123,7 @@ function ProfileForm({ profile, plugin, api, onSaved, onCancel }) {
 function ProfileRow({ profile, current, busy, onUse, onEdit, onDelete }) {
   const [confirming, setConfirming] = useState(false);
   const look = LOOK[assessDisplay(profile).level];
+  const badge = colorBadge(profile.color);
   return (
     <li className="panel stack tight">
       <div className="row between">
@@ -124,7 +132,10 @@ function ProfileRow({ profile, current, busy, onUse, onEdit, onDelete }) {
       </div>
       <div className="row between">
         <span className="small muted">{formatDisplay(profile)}</span>
-        <Pill color={look.color}>{look.badge}</Pill>
+        <span className="row tight">
+          <Pill color={badge.color}>{badge.label}</Pill>
+          <Pill color={look.color}>{look.badge}</Pill>
+        </span>
       </div>
       <div className="row">
         {confirming ? (
@@ -153,7 +164,7 @@ function ProfileRow({ profile, current, busy, onUse, onEdit, onDelete }) {
 }
 
 /** User menu: "Devices Profile". */
-export function DevicesProfile({ plugin, api, user }) {
+export function DevicesProfile({ plugin, api, user, detect }) {
   const toast = useToast();
   const q = useAsync((signal) => api.get(`${plugin.apiBase}/profiles`, { signal }), [plugin.apiBase]);
   const [thisDevice, chooseThisDevice] = useThisDevice(user);
@@ -186,11 +197,24 @@ export function DevicesProfile({ plugin, api, user }) {
 
   if (editing !== null || profiles.length === 0) {
     const profile = editing !== null && editing !== 'new' ? editing : null;
-    return <ProfileForm key={profile?.id ?? 'new'} profile={profile} plugin={plugin} api={api} onSaved={saved} onCancel={profiles.length ? () => setEditing(null) : null} />;
+    return (
+      <ProfileForm
+        key={profile?.id ?? 'new'}
+        profile={profile}
+        plugin={plugin}
+        api={api}
+        detect={detect}
+        onSaved={saved}
+        onCancel={profiles.length ? () => setEditing(null) : null}
+      />
+    );
   }
   return (
     <div className="stack">
-      <p className="small muted">These are notes for you. Set the same resolution and refresh rate in Moonlight on each device.</p>
+      <p className="small muted">
+        Set the same resolution, refresh rate and HDR setting in Moonlight on each device. The gaming PC offers these sizes, and the device marked
+        &quot;this device&quot; decides the colour mode of your sessions started from this browser.
+      </p>
       <ul className="device-list">
         {profiles.map((p) => (
           <ProfileRow
@@ -214,8 +238,8 @@ export function DevicesProfile({ plugin, api, user }) {
   );
 }
 
-/** Session modal panel: this device's display and its performance notice. */
-export function DisplayPanel({ plugin, api, user }) {
+/** Session modal panel: this device's display, its performance notice, and the session's colour mode. */
+export function DisplayPanel({ plugin, api, user, session }) {
   const q = useAsync((signal) => api.get(`${plugin.apiBase}/profiles`, { signal }), [plugin.apiBase]);
   const [thisDevice, chooseThisDevice] = useThisDevice(user);
   const profiles = q.data?.profiles ?? [];
@@ -242,6 +266,14 @@ export function DisplayPanel({ plugin, api, user }) {
         <span className="small muted">Add this device under Devices Profile in the user menu to see how demanding its display is.</span>
       ) : null}
       <PerformanceNotice display={selected} />
+      {session?.colorProfile ? (
+        <ColorNotice title={session.colorProfile.device ? `Colour this session (${session.colorProfile.device})` : 'Colour this session'} resolved={session.colorProfile} />
+      ) : selected ? (
+        <ColorNotice title="Colour on this device" resolved={resolveColor({ mode: selected.color?.mode, clientHdr: selected.color?.clientHdr ?? null }, null)} />
+      ) : null}
+      {session?.colorProfile && session.deviceProfileId && selected && session.deviceProfileId !== selected.id ? (
+        <span className="small muted">This session was started for another device; a different choice here applies from your next session.</span>
+      ) : null}
     </div>
   );
 }

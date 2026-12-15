@@ -20,9 +20,13 @@
  * call carries `virtualDisplay: { modes }` with the sizes from the player's
  * Devices Profile, and agent 1.5+ turns on an HDR capable virtual monitor that
  * offers them. Older agents and PCs without the driver ignore it.
+ *
+ * Colour profile (docs/HDR_COLOR_PROFILES.md): `colorProfile: { mode,
+ * effective, reason, hdrPeakNits?, sdrWhiteNits? }` goes only to an agent that
+ * reports CAP_COLOR_PROFILE (1.6+), so older agents keep their payload.
  */
 import { unavailable } from '../lib/errors.js';
-import { CAP_CLIENT_PERMISSIONS, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
+import { CAP_CLIENT_PERMISSIONS, CAP_COLOR_PROFILE, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
 
 export class WindowsHostPlatform {
   constructor({ config }) {
@@ -67,8 +71,11 @@ export class WindowsHostPlatform {
    * the payload of a normal session stays what older agents expect).
    * virtualDisplay has its own switch.
    */
-  prepareFields({ inputProfile, tabletMode, displayModes } = {}) {
-    const display = this.config.VIRTUAL_DISPLAY ? { virtualDisplay: { modes: displayModes ?? [] } } : {};
+  prepareFields({ inputProfile, tabletMode, displayModes, colorProfile, health } = {}) {
+    const display = {
+      ...(this.config.VIRTUAL_DISPLAY ? { virtualDisplay: { modes: displayModes ?? [] } } : {}),
+      ...(colorProfile && this.capabilities(health).includes(CAP_COLOR_PROFILE) ? { colorProfile } : {}),
+    };
     if (!this.config.HOST_TOUCH_HELPERS || this.config.TABLET_HANDHELD_MODE === 'off') return display;
     return { ...(inputProfile ? { inputProfile } : {}), ...(tabletMode ? { tabletMode: true } : {}), ...display };
   }

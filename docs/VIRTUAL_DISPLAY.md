@@ -58,6 +58,7 @@ The session's `agent_prepared` step shows
 - The driver reads modes only when the device starts. A device saved during a
   session is offered from the next session on.
 - A size that is not offered cannot be used; Sunshine then keeps the current one.
+- Whether a session should stream HDR, per device: [HDR_COLOR_PROFILES.md](HDR_COLOR_PROFILES.md).
 - HDR needs a client with an HDR screen and HEVC Main10 decoding. The RTX 3080
   encodes H.264 and HEVC, not AV1. The driver reports a fixed 1670 nits peak;
   games can be calibrated per player with the *Windows HDR Calibration* app.

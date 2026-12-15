@@ -19,7 +19,8 @@ test('device profiles: create, list, update, delete; native sizes and fractional
   const created = await kid.req('POST', URL, tablet);
   assert.equal(created.statusCode, 201, created.body);
   const { profile } = created.json();
-  assert.deepEqual({ ...profile, id: 0, updatedAt: 0 }, { id: 0, ...tablet, updatedAt: 0 });
+  const noColor = { mode: 'auto', hdrPeakNits: null, sdrWhiteNits: null, clientHdr: null, clientGamut: null, detectedAt: null };
+  assert.deepEqual({ ...profile, id: 0, updatedAt: 0 }, { id: 0, ...tablet, color: noColor, updatedAt: 0 });
 
   const put = await kid.req('PUT', `${URL}/${profile.id}`, { name: ' TV ', width: 3840, height: 2160, refreshHz: 59.94 });
   assert.equal(put.statusCode, 200, put.body);

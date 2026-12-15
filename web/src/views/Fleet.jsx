@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react';
 import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
 import { useSessions } from '../SessionContext.jsx';
 import { useUiProfile, clientProfileBody } from '../UiProfileContext.jsx';
+import { deviceProfileBody } from '../lib/thisDevice.js';
 import { Alert, Button, ConfirmDialog, Empty, ErrorAlert, Field, LoadingBlock, Modal, Pill, Segmented } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
 import { AskToJoin } from '../components/Coop.jsx';
@@ -267,7 +268,7 @@ export function ConnectNowDialog({ pc, onClose }) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.post('/api/sessions/connect-now', { pcId: pc.id, minutes, ...clientProfileBody(ui) });
+      const res = await api.post('/api/sessions/connect-now', { pcId: pc.id, minutes, ...clientProfileBody(ui), ...deviceProfileBody(app.user) });
       upsert(res.session);
       openSession(res.session.id);
       onClose();

@@ -139,6 +139,16 @@ Windows PC, no admin; uses a throw-away `HKCU` key, never the real one).
 capable virtual monitor with those modes; teardown turns it off. Setup, limits
 and rollback: [VIRTUAL_DISPLAY.md](VIRTUAL_DISPLAY.md).
 
+## HDR/SDR colour profiles (agent 1.6)
+
+`GET /health` adds the capability `color-profile` and `display: { hdrCapable,
+outputs[] }`, read from every monitor's EDID (HDR = PQ in the CTA-861 HDR
+static metadata block; wide gamut alone is not HDR). `/session/prepare`
+accepts `colorProfile` and answers whether the session can stream HDR. It never
+switches HDR: Sunshine follows the Moonlight client. `-Mode SelfTest` prints
+each display. Tests: `agent\tests\color-profile.tests.ps1` (any Windows PC, no
+admin, synthetic EDIDs). Details: [HDR_COLOR_PROFILES.md](HDR_COLOR_PROFILES.md).
+
 ## Sunshine
 
 The agent calls Sunshine on `https://localhost:47990` with Basic auth,

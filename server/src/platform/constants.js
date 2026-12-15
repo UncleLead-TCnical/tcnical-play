@@ -11,6 +11,8 @@ export const CAP_TABLET_MODE = 'tablet-mode';
 export const CAP_COOP = 'coop';
 /** Agent 1.5 with the virtual display driver installed (docs/VIRTUAL_DISPLAY.md). */
 export const CAP_VIRTUAL_DISPLAY = 'virtual-display';
+/** Agent 1.6: reports display.hdrCapable and checks a session's HDR/SDR colour profile (docs/HDR_COLOR_PROFILES.md). */
+export const CAP_COLOR_PROFILE = 'color-profile';
 /** A host whose Sunshine can restrict a client's input (view-only co-op). No agent reports it yet. */
 export const CAP_CLIENT_PERMISSIONS = 'sunshine-client-permissions';
 
