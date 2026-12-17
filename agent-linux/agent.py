@@ -212,6 +212,9 @@ class Sunshine:
             raise AgentError(502, "SUNSHINE_UNREACHABLE", f"Sunshine at {self.url} did not answer: {reason}")
         if status in (401, 403):
             raise AgentError(502, "SUNSHINE_AUTH_FAILED", "Sunshine rejected the configured username/password.")
+        if 300 <= status < 400:
+            # Sunshine redirects every API call to its setup page when no web-UI login is set.
+            raise AgentError(502, "SUNSHINE_AUTH_FAILED", "Sunshine redirected the request to its setup page (no web-UI login is set for this Sunshine).")
         parsed_body = None
         if text:
             try:
@@ -252,7 +255,7 @@ class Sunshine:
             if exe:
                 try:
                     out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5).stdout
-                    m = re.search(r"(\d+(?:\.\d+)+[\w.\-]*)", out or "")
+                    m = re.search(r"Sunshine version:\s*(\S+)", out or "") or re.search(r"(\d+(?:\.\d+)+[\w.\-]*)", out or "")
                     value = m.group(1) if m else None
                 except (OSError, subprocess.SubprocessError, IndexError):
                     value = None

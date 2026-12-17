@@ -234,27 +234,40 @@ def start_sunshine_when_active(name):
 
 
 def seed_sunshine(name):
-    """Player's Sunshine uses the same web-UI login as the host (credentials copied once, never overwritten)."""
+    """Give the player's Sunshine the host's web-UI login and certificate identity.
+
+    Copied once per file, never overwritten. Only the login fields of
+    sunshine_state.json are copied (username, salt, password), so the host's
+    paired clients are not shared with the player. Without the login the
+    player's Sunshine answers every API call with a 307 to its setup page.
+    """
     src_dir = os.path.expanduser(f"~{HOST_USER}/.config/sunshine")
     p = pwd.getpwnam(name)
     dst_dir = os.path.join(p.pw_dir, ".config/sunshine")
-    if not os.path.isdir(src_dir) or os.path.exists(os.path.join(dst_dir, "credentials")):
+    if not os.path.isdir(src_dir):
         return
     os.makedirs(dst_dir, exist_ok=True)
-    for f in ("credentials", "sunshine.conf"):
-        s, d = os.path.join(src_dir, f), os.path.join(dst_dir, f)
-        if not os.path.exists(s) or os.path.exists(d):
-            continue
-        if os.path.isdir(s):
-            shutil.copytree(s, d)
-        else:
-            shutil.copy2(s, d)
-    for root_dir, dirs, files in os.walk(os.path.join(p.pw_dir, ".config")):
+    cred_src, cred_dst = os.path.join(src_dir, "credentials"), os.path.join(dst_dir, "credentials")
+    if os.path.isdir(cred_src) and not os.path.exists(cred_dst):
+        shutil.copytree(cred_src, cred_dst)
+    conf_src, conf_dst = os.path.join(src_dir, "sunshine.conf"), os.path.join(dst_dir, "sunshine.conf")
+    if os.path.isfile(conf_src) and not os.path.exists(conf_dst):
+        shutil.copy2(conf_src, conf_dst)
+    state_src, state_dst = os.path.join(src_dir, "sunshine_state.json"), os.path.join(dst_dir, "sunshine_state.json")
+    if os.path.isfile(state_src) and not os.path.exists(state_dst):
+        with open(state_src, encoding="utf-8") as f:
+            state = json.load(f)
+        login = {k: state[k] for k in ("username", "salt", "password") if k in state}
+        if login.get("username") and login.get("password"):
+            fd = os.open(state_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(login, f)
+    for root_dir, dirs, files in os.walk(dst_dir):
         os.chown(root_dir, p.pw_uid, p.pw_gid)
         for f in files:
-            os.chown(os.path.join(root_dir, f), p.pw_uid, p.pw_gid)
-            os.chmod(os.path.join(root_dir, f), 0o600)
-
+            full = os.path.join(root_dir, f)
+            os.chown(full, p.pw_uid, p.pw_gid)
+            os.chmod(full, 0o600)
 
 def cmd_switch_session(name):
     if name != HOST_USER:
