@@ -1,0 +1,15 @@
+[Unit]
+Description=tcnical Play host agent (Linux)
+Documentation=file://%h/.local/share/tcnical-agent/README.md
+After=network-online.target graphical-session.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/share/tcnical-agent/agent.py --config %h/.config/tcnical-agent/config.json
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
