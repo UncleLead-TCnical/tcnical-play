@@ -397,3 +397,26 @@ test('admin console: overview KPIs, audit, plugins toggle, jobs', async () => {
   assert.equal((await kid.req('GET', '/api/admin/overview')).statusCode, 403);
   await t.app.close();
 });
+
+test('connect now during the users own scheduled booking starts that booking', async () => {
+  const { t, pc } = await setup();
+  const kid = await kidWithName(t);
+  const start = t.clock.t + HOUR;
+  const b = (await kid.req('POST', '/api/bookings', { pcId: pc.id, startsAt: start, endsAt: start + 2 * HOUR })).json().booking;
+
+  t.clock.t = start - 10 * MIN; // too early: falls back to an instant booking, which is clipped and refused
+  const early = await kid.req('POST', '/api/sessions/connect-now', { pcId: pc.id, minutes: 60 });
+  assert.equal(early.statusCode, 409, early.body);
+
+  t.clock.t = start + 5 * MIN; // booking time has started
+  const res = await kid.req('POST', '/api/sessions/connect-now', { pcId: pc.id, minutes: 60 });
+  assert.equal(res.statusCode, 202, res.body);
+  assert.equal(res.json().booking.id, b.id);
+  const sid = res.json().session.id;
+  await t.services.sessions.whenProvisioned(sid);
+  assert.equal((await kid.req('GET', `/api/sessions/${sid}`)).json().session.status, 'active');
+  const after = (await kid.req('GET', `/api/bookings?mine=1&include=all&from=${start - HOUR}&to=${start + 3 * HOUR}`)).json().bookings;
+  assert.equal(after.length, 1); // no extra instant booking
+  assert.equal(after[0].status, 'active');
+  await t.app.close();
+});

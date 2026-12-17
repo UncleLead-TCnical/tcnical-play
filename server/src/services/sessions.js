@@ -323,6 +323,18 @@ export class SessionService {
     if (!user.windows_display_name) {
       throw conflict('NEEDS_DISPLAY_NAME', 'Choose the name for your Windows account before your first session.');
     }
+    // The user already holds a booking on this PC that can start now: start it
+    // instead of creating an instant booking that would overlap it.
+    const now = this.now();
+    const own = this.db
+      .prepare(
+        "SELECT id FROM bookings WHERE user_id = ? AND pc_id = ? AND status = 'scheduled' AND starts_at <= ? AND ends_at > ? ORDER BY starts_at LIMIT 1",
+      )
+      .get(user.id, Number(pcId), now + minutes(EARLY_START_MINUTES), now);
+    if (own) {
+      const session = await this.start({ bookingId: own.id, user, clientProfile, forceTabletMode, deviceProfileId });
+      return { booking: this.bookings.dto(own.id, user), session };
+    }
     const booking = await this.bookings.createInstant({ user, pcId, durationMinutes });
     try {
       return {
