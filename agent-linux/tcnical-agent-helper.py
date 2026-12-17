@@ -6,7 +6,7 @@ may run ONLY this file through sudo (see /etc/sudoers.d/tcnical-agent).
 
 Fixed subcommands, strict argument validation, nothing else:
   create-user <name>             player account (managed), home 0700, Steam library pre-seeded
-  switch-session <name>          make <name> the Game Mode / desktop autologin user
+  switch-session <name> [plasma|gamescope]  make <name> the autologin user in that session
   end-session <name>             end <name>'s session, clean their /tmp files, autologin back to bazzite
   share <name> <relpath>         copy a file from the player's home into the Public share
   poweroff | reboot              systemctl --no-block poweroff|reboot
@@ -128,11 +128,52 @@ def dm_kind():
     return None
 
 
-def default_session():
-    for s in ("gamescope-session.desktop", "plasma.desktop", "gnome.desktop"):
-        if os.path.exists(f"/usr/share/wayland-sessions/{s}") or os.path.exists(f"/usr/share/xsessions/{s}"):
-            return s[:-8]
-    return "plasma"
+SESSION_FILES = {"plasma": "plasma.desktop", "gamescope": "gamescope-session.desktop"}
+DEFAULT_KIND = "plasma"
+
+KWIN_SCREEN_OFF = {
+    "kscreenlockerrc": "[Daemon]\nAutolock=false\nLockOnResume=false\n",
+    # No idleTime key = the action never runs (no DPMS off, no suspend) for AC and battery profiles.
+    "powerdevilrc": ("[AC][DPMSControl]\nlockBeforeTurnOff=0\n[AC][SuspendSession]\nsuspendType=0\n"
+                     "[Battery][DPMSControl]\nlockBeforeTurnOff=0\n[Battery][SuspendSession]\nsuspendType=0\n"
+                     "[LowBattery][DPMSControl]\nlockBeforeTurnOff=0\n[LowBattery][SuspendSession]\nsuspendType=0\n"),
+}
+
+
+def kde_quiet(home, uid, gid):
+    """No screen lock, DPMS or suspend while a stream runs (Plasma session)."""
+    cfg_dir = os.path.join(home, ".config")
+    os.makedirs(cfg_dir, exist_ok=True)
+    for fname, body in KWIN_SCREEN_OFF.items():
+        path = os.path.join(cfg_dir, fname)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(body)
+        os.chmod(tmp, 0o644)
+        os.chown(tmp, uid, gid)
+        os.replace(tmp, path)
+
+
+def ensure_kms_capture(conf, uid=None, gid=None):
+    """Sunshine captures with KMS (the only path that works on this NVIDIA setup)."""
+    if not os.path.isfile(conf):
+        return
+    with open(conf, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    found = False
+    out_lines = []
+    for line in lines:
+        if re.match(r"^\s*capture\s*=", line):
+            out_lines.append("capture = kms")
+            found = True
+        else:
+            out_lines.append(line)
+    if not found:
+        out_lines.append("capture = kms")
+    with open(conf, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out_lines) + "\n")
+    if uid is not None:
+        os.chown(conf, uid, gid)
 
 
 def backup_once(path):
@@ -143,20 +184,20 @@ def backup_once(path):
     shutil.copy2(path, dst)
 
 
-def write_autologin(user):
-    kind = dm_kind()
-    sess = default_session()
-    if kind == "sddm":
+def write_autologin(user, kind=DEFAULT_KIND):
+    dm = dm_kind()
+    sess = SESSION_FILES[kind]
+    if dm == "sddm":
         path = "/etc/sddm.conf.d/zz-tcnical-autologin.conf"
         backup_once("/etc/sddm.conf.d/steamos.conf")
-        body = f"[Autologin]\nRelogin=true\nUser={user}\nSession={sess}.desktop\n"
-    elif kind == "gdm":
+        body = f"[Autologin]\nRelogin=true\nUser={user}\nSession={sess}\n"
+    elif dm == "gdm":
         path = "/etc/gdm/custom.conf"
         backup_once(path)
         body = f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}\n"
-    elif kind == "lightdm":
+    elif dm == "lightdm":
         path = "/etc/lightdm/lightdm.conf.d/zz-tcnical-autologin.conf"
-        body = f"[Seat:*]\nautologin-user={user}\nautologin-session={sess}\n"
+        body = f"[Seat:*]\nautologin-user={user}\nautologin-session={sess[:-8]}\n"
     else:
         out(False, error="NO_DISPLAY_MANAGER", message="no supported display manager (sddm, gdm, lightdm) found")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -165,7 +206,7 @@ def write_autologin(user):
         fh.write(body)
     os.chmod(tmp, 0o644)
     os.replace(tmp, path)
-    return kind
+    return dm
 
 
 def user_sessions(name):
@@ -262,6 +303,11 @@ def seed_sunshine(name):
             fd = os.open(state_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(login, f)
+    # The app list follows the host (same entries for every player).
+    apps_src, apps_dst = os.path.join(src_dir, "apps.json"), os.path.join(dst_dir, "apps.json")
+    if os.path.isfile(apps_src):
+        shutil.copy2(apps_src, apps_dst)
+    ensure_kms_capture(os.path.join(dst_dir, "sunshine.conf"))
     for root_dir, dirs, files in os.walk(dst_dir):
         os.chown(root_dir, p.pw_uid, p.pw_gid)
         for f in files:
@@ -269,7 +315,9 @@ def seed_sunshine(name):
             os.chown(full, p.pw_uid, p.pw_gid)
             os.chmod(full, 0o600)
 
-def cmd_switch_session(name):
+def cmd_switch_session(name, kind=DEFAULT_KIND):
+    if kind not in SESSION_FILES:
+        out(False, error="INVALID_SESSION", message="session must be plasma or gamescope")
     if name != HOST_USER:
         validate_name(name)
         p = managed_user(name)
@@ -279,7 +327,10 @@ def cmd_switch_session(name):
         p = pwd.getpwnam(name)
     if name != HOST_USER:
         seed_sunshine(name)
-    kind = write_autologin(name)
+    target_home = pwd.getpwnam(name).pw_dir
+    kde_quiet(target_home, p.pw_uid, p.pw_gid)
+    ensure_kms_capture(os.path.join(target_home, ".config/sunshine/sunshine.conf"), p.pw_uid, p.pw_gid)
+    dm = write_autologin(name, kind)
     # Stop whatever is in front of the screen now: anyone else's session goes away,
     # the display manager then logs in the new autologin user.
     others = []
@@ -291,7 +342,7 @@ def cmd_switch_session(name):
     # everything else is cleared, not only users with a session: stray Sunshine/Steam processes hold ports and screens
     for u in sorted(pwd_names() - {name}):
         clear_user(u)
-    out(True, switched=True, username=name, displayManager=kind, ended=sorted(set(others)))
+    out(True, switched=True, username=name, session=kind, displayManager=dm, ended=sorted(set(others)))
 
 
 def schedule_finish(verb, name):
@@ -385,8 +436,8 @@ def _main(argv):
     cmd, args = argv[0], argv[1:]
     if cmd == "create-user" and len(args) == 1:
         return cmd_create_user(args[0])
-    if cmd == "switch-session" and len(args) == 1:
-        return cmd_switch_session(args[0])
+    if cmd == "switch-session" and len(args) in (1, 2):
+        return cmd_switch_session(args[0], args[1] if len(args) == 2 else DEFAULT_KIND)
     if cmd == "end-session" and len(args) == 1:
         return cmd_end_session(args[0])
     if cmd == "share" and len(args) == 2:

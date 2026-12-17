@@ -122,6 +122,7 @@ def load_config(path):
     cfg.setdefault("clockSkewSeconds", 60)
     cfg.setdefault("maxBodyBytes", 16384)
     cfg.setdefault("backend", "auto")
+    cfg.setdefault("session", "plasma")
     cfg.setdefault("power", {}).setdefault("maxDelaySeconds", 86400)
     cfg["power"].setdefault("showNotice", True)
     cfg["power"].setdefault("method", "helper")
@@ -350,10 +351,10 @@ class SessionBackend:
     def prepare(self, username, session_id):
         if username == self.host_user:
             # the host account itself: make sure it is the autologin user
-            sw = helper("switch-session", username)
+            sw = helper("switch-session", username, self.cfg.get("session", "plasma"))
             return {"created": False, "switched": True, "activeUser": self.host_user, "ended": sw.get("ended", [])}
         created = helper("create-user", username).get("created", False)
-        sw = helper("switch-session", username)
+        sw = helper("switch-session", username, self.cfg.get("session", "plasma"))
         return {"created": created, "switched": True, "activeUser": username, "ended": sw.get("ended", [])}
 
     def teardown(self, username, session_id):
