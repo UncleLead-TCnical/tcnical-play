@@ -51,7 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "1.6.0-linux.3"
+AGENT_VERSION = "1.6.0-linux.4"
 HELPER = "/usr/local/libexec/tcnical-agent-helper"  # root helper, see sudoers drop-in
 SYSTEMCTL = "/usr/bin/systemctl"
 DEFAULT_CONFIG = os.path.join(os.path.expanduser("~"), ".config", "tcnical-agent", "config.json")
@@ -143,6 +143,10 @@ def load_config(path):
     w.setdefault("stateFolderPrefix", "tcn-")  # Wolf app_state_folder per website user: /etc/wolf/tcn-<username>/
     w.setdefault("stateFile", "/var/lib/tcnical-agent/wolf-state.json")
     w.setdefault("removeStaleClients", True)
+    w.setdefault("dataRoot", "/etc/wolf")  # Wolf keeps a client's app data in <dataRoot>/<app_state_folder>/<app title>
+    # Pre-installed app homes copied into a new user's folder at prepare (scripts/wolf-steam-template.sh),
+    # so a first session opens at the Steam login instead of a silent multi-GB client download.
+    w.setdefault("seeds", {"Steam": "/etc/wolf/seed/Steam"})
     if cfg["host"] not in ("sunshine", "wolf"):
         raise SystemExit(f"unknown host '{cfg['host']}' (use sunshine or wolf)")
     return cfg
@@ -516,6 +520,8 @@ class Agent:
         self.started = time.time()
         self.nonces = {}
         self.nonce_lock = threading.Lock()
+        self.seed_lock = threading.Lock()
+        self.seeding = set()
         self.routes = {
             ("GET", "/health"): self.health,
             ("POST", "/session/prepare"): self.session_prepare,
@@ -857,6 +863,8 @@ class WolfAgent(Agent):
         self.started = time.time()
         self.nonces = {}
         self.nonce_lock = threading.Lock()
+        self.seed_lock = threading.Lock()
+        self.seeding = set()
         self.routes = {
             ("GET", "/health"): self.health,
             ("POST", "/session/prepare"): self.session_prepare,
@@ -871,6 +879,44 @@ class WolfAgent(Agent):
 
     def folder_for(self, username):
         return self.wolf.folder_prefix + username
+
+    def seed_user(self, username):
+        """Start copying each seed into the user's folder if that app has no data yet (background)."""
+        w = self.cfg["wolf"]
+        for app, src in (w.get("seeds") or {}).items():
+            if not re.match(r"^[A-Za-z0-9 ._-]{1,64}$", app) or not os.path.isdir(src):
+                continue
+            dest = os.path.join(w["dataRoot"], self.folder_for(username), app)
+            if os.path.lexists(dest):
+                continue
+            with self.seed_lock:
+                if dest in self.seeding:
+                    continue
+                self.seeding.add(dest)
+            threading.Thread(target=self._seed_copy, args=(app, src, dest), daemon=True).start()
+
+    def _seed_copy(self, app, src, dest):
+        parent = os.path.dirname(dest)
+        tmp = os.path.join(parent, f".seed-{app}-{os.getpid()}-{threading.get_ident()}")
+        started = time.time()
+        try:
+            os.makedirs(parent, mode=0o755, exist_ok=True)
+            subprocess.run(["cp", "-a", "--", src, tmp], check=True, timeout=1800,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            # No-clobber move: if Wolf already created the app folder (user connected first), keep it.
+            subprocess.run(["mv", "-n", "-T", "--", tmp, dest], check=True, timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if os.path.lexists(tmp):
+                log("warn", "seed skipped: app folder appeared during copy", app=app, folder=parent)
+            else:
+                log("info", "seeded app data", app=app, folder=parent, seconds=round(time.time() - started, 1))
+        except Exception as exc:  # seeding is an optimisation; the app still installs itself without it
+            log("warn", "seed failed", app=app, folder=parent, error=str(exc)[:300])
+        finally:
+            if os.path.lexists(tmp):
+                shutil.rmtree(tmp, ignore_errors=True)
+            with self.seed_lock:
+                self.seeding.discard(dest)
 
     @staticmethod
     def _session_id(body):
@@ -906,6 +952,7 @@ class WolfAgent(Agent):
         username = self._username(body)
         sid = self._session_id(body)
         self.state.update(sid, username=username)
+        self.seed_user(username)
         log("info", "wolf session prepared", session=sid, folder=self.folder_for(username))
         return {"ok": True, "username": username, "created": False, "switched": False, "activeUser": None,
                 "inputProfile": None, "tabletMode": None, "virtualDisplay": None, "colorProfile": None}

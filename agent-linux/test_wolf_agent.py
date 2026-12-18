@@ -121,11 +121,19 @@ def main():
     srv = UnixServer(sock, UnixHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
+    os.makedirs(os.path.join(tmp, "seed", "Steam", ".local", "share", "Steam"))
+    with open(os.path.join(tmp, "seed", "Steam", ".local", "share", "Steam", "steam.sh"), "w") as fh:
+        fh.write("seed")
+    os.makedirs(os.path.join(tmp, "data", "tcn-bob", "Steam"))  # bob already has Steam data
+    with open(os.path.join(tmp, "data", "tcn-bob", "Steam", "mine"), "w") as fh:
+        fh.write("bob")
+
     cfg_path = os.path.join(tmp, "config.json")
     with open(cfg_path, "w") as fh:
         json.dump({"host": "wolf", "agentSecret": SECRET, "allowedRemoteAddresses": [],
                    "listen": {"host": "127.0.0.1", "port": 0},
-                   "wolf": {"socket": sock, "stateFile": os.path.join(tmp, "state", "wolf-state.json")},
+                   "wolf": {"socket": sock, "stateFile": os.path.join(tmp, "state", "wolf-state.json"),
+                            "dataRoot": os.path.join(tmp, "data"), "seeds": {"Steam": os.path.join(tmp, "seed", "Steam")}},
                    "power": {"method": "direct", "showNotice": False}}, fh)
     os.chmod(cfg_path, 0o600)
     cfg = A.load_config(cfg_path)
@@ -134,6 +142,7 @@ def main():
     http_srv = A.Server(("127.0.0.1", 0), A.Handler)
     port = http_srv.server_address[1]
     threading.Thread(target=http_srv.serve_forever, daemon=True).start()
+    real_sleep = time.sleep
     A.time.sleep = lambda s: None  # make the agent's polling loops instant
 
     fails = []
@@ -151,6 +160,16 @@ def main():
 
     st, r = signed(port, "POST", "/session/prepare", {"sessionId": 7, "username": "alex", "displayName": "Alex"})
     check("prepare ok", st == 200 and r["ok"], r)
+    seeded = os.path.join(tmp, "data", "tcn-alex", "Steam", ".local", "share", "Steam", "steam.sh")
+    for _ in range(50):
+        if os.path.exists(seeded):
+            break
+        real_sleep(0.1)
+    check("new user's Steam folder is seeded", os.path.exists(seeded), [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(tmp, "data")) for f in fs])
+    check("no seed temp folder left", not [n for n in os.listdir(os.path.join(tmp, "data", "tcn-alex")) if n.startswith(".seed")])
+    st, r = signed(port, "POST", "/session/prepare", {"sessionId": 9, "username": "bob"})
+    real_sleep(0.5)
+    check("existing Steam data is not overwritten", st == 200 and os.listdir(os.path.join(tmp, "data", "tcn-bob", "Steam")) == ["mine"])
 
     st, r = signed(port, "POST", "/sunshine/pair", {"sessionId": 7, "pin": "1234", "clientName": "tcnical-s7", "peerAddress": "10.10.50.130"})
     check("pair without a waiting device -> NO_PENDING_PAIRING", st == 409 and r["error"] == "NO_PENDING_PAIRING", r)

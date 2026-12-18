@@ -22,7 +22,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
-ReadWritePaths=/var/lib/tcnical-agent /var/run/wolf /run/docker.sock
+ReadWritePaths=/var/lib/tcnical-agent /var/run/wolf /run/docker.sock /etc/wolf
 
 [Install]
 WantedBy=multi-user.target
