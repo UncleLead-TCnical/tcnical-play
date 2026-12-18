@@ -70,3 +70,9 @@ sudo visudo -c && sudo chmod 0440 /etc/sudoers.d/tcnical-agent
 loginctl enable-linger $USER
 ```
 Adding a distro: check `dm_kind()` / autologin writers in the helper and test `agent.py --selftest`.
+
+## Sunshine from Homebrew (Bazzite 45+)
+Bazzite 45 ships no Sunshine package. Install it with `brew install lizardbyte/homebrew/sunshine` (trust the tap first), then as root:
+- copy `sunshine.service` to `/etc/systemd/user/sunshine.service`
+- `setcap cap_sys_admin,cap_sys_nice+p $(readlink -f /home/linuxbrew/.linuxbrew/bin/sunshine)` (KMS capture; redo after every brew upgrade)
+- copy `$(brew --prefix sunshine)/lib/udev/rules.d/60-sunshine.rules` to `/etc/udev/rules.d/` and reload udev. Without these rules the virtual gamepad's hidraw node is root-only and only the guide button reaches Steam.

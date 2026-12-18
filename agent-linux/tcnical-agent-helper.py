@@ -34,6 +34,8 @@ HOST_USER = "bazzite"  # the idle/kiosk account Game Mode returns to
 NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,19}$")
 RESERVED = {"root", "bazzite", "nobody", "daemon", "sshd", "admin", "tcn-players", "rpm-ostree"}
 SUNSHINE_UNIT = "sunshine.service"
+# Sunshine binary from the distro package (/usr/bin) or Homebrew (Bazzite 45+ ships no package).
+SUNSHINE_CMD_RE = r"^(/usr/bin|/home/linuxbrew/\.linuxbrew/\S*)/sunshine(-[0-9]\S*)?( |$)"
 
 
 def out(ok, **kw):
@@ -232,9 +234,9 @@ def clear_user(name):
     only). The host account keeps its manager (it runs this agent); only its Sunshine is stopped."""
     stop_sunshine(name)
     if name == HOST_USER:
-        run(["pkill", "-TERM", "-u", name, "-f", "^/usr/bin/sunshine"])
+        run(["pkill", "-TERM", "-u", name, "-f", SUNSHINE_CMD_RE])
         time.sleep(2)
-        run(["pkill", "-KILL", "-u", name, "-f", "^/usr/bin/sunshine"])
+        run(["pkill", "-KILL", "-u", name, "-f", SUNSHINE_CMD_RE])
         return
     try:
         uid = pwd.getpwnam(name).pw_uid

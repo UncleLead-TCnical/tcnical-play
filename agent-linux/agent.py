@@ -33,6 +33,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import http.client
 import http.server
 import ipaddress
 import json
@@ -50,11 +51,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "1.6.0-linux.1"
+AGENT_VERSION = "1.6.0-linux.3"
 HELPER = "/usr/local/libexec/tcnical-agent-helper"  # root helper, see sudoers drop-in
 SYSTEMCTL = "/usr/bin/systemctl"
 DEFAULT_CONFIG = os.path.join(os.path.expanduser("~"), ".config", "tcnical-agent", "config.json")
 SUNSHINE_CONF_DEFAULT = os.path.join(os.path.expanduser("~"), ".config", "sunshine", "sunshine.conf")
+SUNSHINE_PATHS = ("/usr/bin/sunshine", "/home/linuxbrew/.linuxbrew/bin/sunshine")  # distro package, Homebrew (Bazzite 45+)
 
 # Canonical vectors shared with agent.ps1 $TcnSignatureVectors and crypto.js.
 SIGNATURE_VECTORS = [
@@ -134,7 +136,20 @@ def load_config(path):
     sun.setdefault("removeStaleClients", True)
     sun.setdefault("configPath", SUNSHINE_CONF_DEFAULT)
     cfg["sunshine"] = sun
+    cfg.setdefault("host", "sunshine")  # "sunshine" (desktop seat per player) or "wolf" (Wolf container server)
+    w = cfg.setdefault("wolf", {})
+    w.setdefault("socket", "/var/run/wolf/wolf.sock")
+    w.setdefault("container", "wolf")
+    w.setdefault("stateFolderPrefix", "tcn-")  # Wolf app_state_folder per website user: /etc/wolf/tcn-<username>/
+    w.setdefault("stateFile", "/var/lib/tcnical-agent/wolf-state.json")
+    w.setdefault("removeStaleClients", True)
+    if cfg["host"] not in ("sunshine", "wolf"):
+        raise SystemExit(f"unknown host '{cfg['host']}' (use sunshine or wolf)")
     return cfg
+
+
+def make_agent(cfg):
+    return WolfAgent(cfg) if cfg["host"] == "wolf" else Agent(cfg)
 
 
 # ----------------------------------------------------------------------------
@@ -252,7 +267,7 @@ class Sunshine:
         now = time.time()
         if now - self._version["at"] > 600:
             value = None
-            exe = shutil.which("sunshine")
+            exe = shutil.which("sunshine") or next((p for p in SUNSHINE_PATHS if os.access(p, os.X_OK)), None)
             if exe:
                 try:
                     out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5).stdout
@@ -671,6 +686,316 @@ class Agent:
         return {"ok": True}
 
 
+# ----------------------------------------------------------------------------
+# Wolf host mode ("host": "wolf"): Moonlight server = Wolf (games-on-whales),
+# driven through its REST API on a UNIX socket. Runs as root (system service).
+# ----------------------------------------------------------------------------
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self.unix_path)
+        self.sock = s
+
+
+class Wolf:
+    def __init__(self, cfg):
+        w = cfg["wolf"]
+        self.socket_path = w["socket"]
+        self.container = w["container"]
+        self.folder_prefix = w["stateFolderPrefix"]
+        self._version = {"at": 0.0, "value": None}
+
+    def api(self, method, path, body=None, timeout=15.0):
+        conn = _UnixHTTPConnection(self.socket_path, timeout)
+        try:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            headers = {"Content-Type": "application/json"} if data is not None else {}
+            conn.request(method, "/api/v1" + path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+        except OSError as exc:
+            raise AgentError(503, "WOLF_UNREACHABLE", f"Wolf API ({self.socket_path}) is not reachable: {exc}")
+        finally:
+            conn.close()
+        try:
+            out = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+        except (ValueError, UnicodeDecodeError):
+            raise AgentError(502, "WOLF_ERROR", f"Wolf {method} {path} returned HTTP {resp.status} with no JSON.")
+        if resp.status >= 400 or (isinstance(out, dict) and out.get("success") is False):
+            raise AgentError(502, "WOLF_ERROR", f"Wolf {method} {path} failed (HTTP {resp.status}).")
+        return out
+
+    def running(self):
+        try:
+            self.api("GET", "/apps", timeout=5.0)
+            return True
+        except AgentError:
+            return False
+
+    def version(self):
+        now = time.time()
+        if now - self._version["at"] > 600:
+            value = None
+            try:
+                out = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", self.container],
+                                     capture_output=True, text=True, timeout=10).stdout.strip()
+                value = out.rsplit(":", 1)[-1] if out else None
+            except (OSError, subprocess.SubprocessError):
+                value = None
+            self._version = {"at": now, "value": value}
+        return self._version["value"]
+
+    def pending(self):
+        return [{"secret": str(p.get("pair_secret") or ""), "ip": normalize_ip(p.get("client_ip"))}
+                for p in self.api("GET", "/pair/pending").get("requests", [])]
+
+    def client_ids(self):
+        return [str(c.get("client_id")) for c in self.api("GET", "/clients").get("clients", []) if c.get("client_id")]
+
+    def stop_client(self, client_id):
+        """Stop the client's stream (Wolf's stream session id is the client id); ignore 'no such session'."""
+        try:
+            self.api("POST", "/sessions/stop", {"session_id": client_id})
+        except AgentError as exc:
+            if exc.code == "WOLF_UNREACHABLE":
+                raise
+
+    def stop_all(self):
+        stopped = 0
+        for s in self.api("GET", "/sessions").get("sessions", []):
+            if s.get("client_id"):
+                self.stop_client(str(s["client_id"]))
+                stopped += 1
+        for lob in self.api("GET", "/lobbies").get("lobbies", []):
+            lid = lob.get("id") or lob.get("lobby_id")
+            if lid:
+                try:
+                    self.api("POST", "/lobbies/stop", {"lobby_id": str(lid)})
+                except AgentError as exc:
+                    if exc.code == "WOLF_UNREACHABLE":
+                        raise
+        return stopped
+
+
+def normalize_ip(value):
+    ip = str(value or "")
+    if ip.startswith("::ffff:"):
+        ip = ip[7:]
+    return ip.rsplit(":", 1)[0] if ip.count(":") == 1 else ip
+
+
+class WolfState:
+    """sessionId -> {username, clientId}; survives agent restarts between prepare, pair and unpair."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, data):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+
+    def get(self, sid):
+        with self.lock:
+            return dict(self._load().get(str(sid), {}))
+
+    def update(self, sid, **fields):
+        with self.lock:
+            data = self._load()
+            entry = data.setdefault(str(sid), {})
+            entry.update({k: v for k, v in fields.items() if v is not None})
+            entry["at"] = int(time.time())
+            self._save(data)
+
+    def drop(self, sid):
+        with self.lock:
+            data = self._load()
+            if data.pop(str(sid), None) is not None:
+                self._save(data)
+
+    def clients_except(self, sid):
+        with self.lock:
+            return {e.get("clientId") for k, e in self._load().items() if k != str(sid) and e.get("clientId")}
+
+
+class _NamedBackend:
+    def __init__(self, name):
+        self.name = name
+
+
+class WolfAgent(Agent):
+    """Same signed contract as Agent; Sunshine calls map to Wolf, one data folder per website user."""
+
+    def __init__(self, cfg):  # noqa: super().__init__ would start Sunshine/backends this mode does not use
+        self.cfg = cfg
+        self.secret = cfg["agentSecret"].encode("utf-8")
+        self.allowed = {a for a in cfg["allowedRemoteAddresses"] if a and "YOUR_" not in a}
+        self.skew = int(cfg["clockSkewSeconds"])
+        self.max_body = int(cfg["maxBodyBytes"])
+        self.wolf = Wolf(cfg)
+        self.state = WolfState(cfg["wolf"]["stateFile"])
+        self.backend = _NamedBackend("wolf")
+        self.power = Power(cfg)
+        self.distro = detect_distro()
+        self.started = time.time()
+        self.nonces = {}
+        self.nonce_lock = threading.Lock()
+        self.routes = {
+            ("GET", "/health"): self.health,
+            ("POST", "/session/prepare"): self.session_prepare,
+            ("POST", "/session/teardown"): self.session_teardown,
+            ("POST", "/sunshine/pair"): self.sunshine_pair,
+            ("POST", "/sunshine/unpair"): self.sunshine_unpair,
+            ("POST", "/sunshine/close-app"): self.sunshine_close_app,
+            ("POST", "/power/shutdown"): lambda b: self.power.schedule("poweroff", b),
+            ("POST", "/power/restart"): lambda b: self.power.schedule("reboot", b),
+            ("POST", "/power/cancel"): lambda b: self.power.cancel(),
+        }
+
+    def folder_for(self, username):
+        return self.wolf.folder_prefix + username
+
+    @staticmethod
+    def _session_id(body):
+        sid = body.get("sessionId")
+        if sid is None or not re.match(r"^[A-Za-z0-9_-]{1,64}$", str(sid)):
+            raise AgentError(400, "INVALID_SESSION_ID", "sessionId is required.")
+        return str(sid)
+
+    @staticmethod
+    def _username(body):
+        username = str(body.get("username") or "")
+        if not USERNAME_RE.match(username) or username in RESERVED_USERS:
+            raise AgentError(400, "INVALID_USERNAME", "username must be 1-20 characters: a-z first, then a-z or 0-9.")
+        return username
+
+    def health(self, _body):
+        running = self.wolf.running()
+        return {
+            "ok": True,
+            "hostname": socket.gethostname(),
+            "version": AGENT_VERSION,
+            "uptimeSeconds": int(time.time() - self.started),
+            "sunshine": {"running": running, "version": "wolf-" + (self.wolf.version() or "unknown"), "maxClients": 1},
+            "activeUser": None,
+            "idleSeconds": None,
+            "pendingShutdown": self.power.status(),
+            "capabilities": [],
+            "display": {"hdrCapable": False, "outputs": []},
+            "platform": {"os": "linux", "distro": self.distro["id"], "backend": "wolf"},
+        }
+
+    def session_prepare(self, body):
+        username = self._username(body)
+        sid = self._session_id(body)
+        self.state.update(sid, username=username)
+        log("info", "wolf session prepared", session=sid, folder=self.folder_for(username))
+        return {"ok": True, "username": username, "created": False, "switched": False, "activeUser": None,
+                "inputProfile": None, "tabletMode": None, "virtualDisplay": None, "colorProfile": None}
+
+    def session_teardown(self, body):
+        self._username(body)
+        sid = self._session_id(body)
+        client_id = self.state.get(sid).get("clientId")
+        if client_id:
+            self.wolf.stop_client(client_id)
+        self.state.drop(sid)
+        return {"ok": True, "loggedOff": True}
+
+    def sunshine_pair(self, body):
+        pin = str(body.get("pin") or "")
+        if not re.match(r"^\d{4}$", pin):
+            raise AgentError(400, "INVALID_PIN", "pin must be the 4 digits Moonlight shows.")
+        check_client_name(body.get("clientName"))
+        sid = self._session_id(body)
+        username = self.state.get(sid).get("username")
+        if not username:
+            raise AgentError(409, "SESSION_NOT_PREPARED", "This session was not prepared on the PC; prepare it before pairing.")
+        wanted = str(body.get("pairingId") or "")
+        peer = str(body.get("peerAddress") or "")
+        if peer and not check_ipv4(peer):
+            raise AgentError(400, "INVALID_PEER_ADDRESS", "peerAddress must be an IPv4 address.")
+
+        target = None
+        for _ in range(10):
+            pending = [{"id": p["secret"], "address": p["ip"]} for p in self.wolf.pending()]
+            target = select_pending(pending, wanted, peer)
+            if target:
+                break
+            time.sleep(1)
+        if not target:
+            if wanted:
+                raise AgentError(409, "PAIRING_NOT_FOUND", "That pairing request is no longer waiting on the PC.")
+            raise AgentError(409, "NO_PENDING_PAIRING", "No device of this session is waiting to pair. Select this PC in Moonlight so it shows a PIN, then submit that PIN.")
+
+        before = set(self.wolf.client_ids())
+        try:
+            self.wolf.api("POST", "/pair/client", {"pair_secret": target["id"], "pin": pin}, timeout=30.0)
+        except AgentError as exc:
+            if exc.code == "WOLF_ERROR":
+                raise AgentError(400, "PIN_REJECTED", "The PC did not accept that PIN. Start pairing again in Moonlight and enter the new PIN.")
+            raise
+        client_id = None
+        for _ in range(15):
+            new = [c for c in self.wolf.client_ids() if c not in before]
+            if new:
+                client_id = new[-1]
+                break
+            time.sleep(1)
+        if not client_id:
+            raise AgentError(409, "PAIRING_TIMEOUT", "Moonlight did not finish pairing in time. In Moonlight, cancel, select this PC again and enter the new PIN.")
+        # Point the device at the player's own data folder before any stream starts.
+        self.wolf.api("POST", "/clients/settings", {"client_id": client_id, "app_state_folder": self.folder_for(username), "settings": None})
+        self.state.update(sid, clientId=client_id)
+        log("info", "paired Wolf client", session=sid, client=client_id, folder=self.folder_for(username), peer=target["address"])
+        return {"ok": True, "clientUuid": client_id}
+
+    def sunshine_unpair(self, body):
+        mode = str(body.get("mode") or "session-client")
+        if mode not in ("session-client", "all", "client"):
+            raise AgentError(400, "INVALID_MODE", 'mode must be "session-client", "all" or "client".')
+        sid = body.get("sessionId")
+        sid = str(sid) if sid is not None else ""
+        clients = self.wolf.client_ids()
+        if mode == "all":
+            targets = clients
+        else:
+            wanted = {str(body.get("clientUuid") or ""), self.state.get(sid).get("clientId") if sid else None}
+            targets = [c for c in clients if c in wanted]
+            if mode == "session-client" and self.cfg["wolf"]["removeStaleClients"]:
+                keep = self.state.clients_except(sid)
+                targets += [c for c in clients if c not in targets and c not in keep]
+        for c in targets:
+            self.wolf.stop_client(c)
+            self.wolf.api("POST", "/unpair/client", {"client_id": c})
+        if sid:
+            self.state.update(sid, clientId="")
+        log("info", "unpaired Wolf clients", session=sid or None, removed=len(targets), mode=mode)
+        return {"ok": True, "removed": len(targets)}
+
+    def sunshine_close_app(self, body):
+        stopped = self.wolf.stop_all()
+        log("info", "closed Wolf streams", session=body.get("sessionId"), stopped=stopped)
+        return {"ok": True}
+
+
 def select_pending(pending, wanted, peer):
     """Same rules as Select-TcnPendingPairing / pickPendingPairing()."""
     if not pending:
@@ -793,6 +1118,15 @@ def run_selftest(cfg):
         good = got == v["expected"]
         ok &= good
         print(f"signature vector '{v['name']}': {'OK' if good else 'FAIL'}")
+    if cfg["host"] == "wolf":
+        agent = WolfAgent(cfg)
+        try:
+            n = len(agent.wolf.client_ids())
+            print(f"wolf api: reachable ({cfg['wolf']['socket']}), image tag {agent.wolf.version()}, paired clients {n}")
+        except AgentError as exc:
+            ok = False
+            print(f"wolf api: FAIL {exc.code}: {exc.message}")
+        return 0 if ok else 1
     print(f"config: OK (port {cfg['listen']['port']}, backend {make_backend(cfg).name}, distro {detect_distro()['id']})")
     agent = Agent(cfg)
     print(f"sunshine process: {'running' if agent.sunshine.running() else 'NOT running'}")
@@ -810,7 +1144,7 @@ def run_selftest(cfg):
 
 
 def serve(cfg):
-    agent = Agent(cfg)
+    agent = make_agent(cfg)
     Handler.agent = agent
     threading.Thread(target=agent.power.run_forever, daemon=True).start()
     srv = Server((cfg["listen"]["host"], int(cfg["listen"]["port"])), Handler)
