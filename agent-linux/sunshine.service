@@ -1,0 +1,18 @@
+# Sunshine user unit for systems where Sunshine comes from Homebrew (Bazzite 45+
+# ships no Sunshine package). Install as /etc/systemd/user/sunshine.service; the
+# root helper starts it per player as "sunshine.service". KMS capture needs
+# cap_sys_admin on the real binary: setcap cap_sys_admin,cap_sys_nice+p <binary>.
+[Unit]
+Description=Self-hosted game stream host for Moonlight (Homebrew)
+StartLimitIntervalSec=500
+StartLimitBurst=5
+After=graphical-session.target xdg-desktop-autostart.target
+
+[Service]
+ExecStartPre=/bin/sleep 5
+ExecStart=/home/linuxbrew/.linuxbrew/bin/sunshine
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=xdg-desktop-autostart.target
