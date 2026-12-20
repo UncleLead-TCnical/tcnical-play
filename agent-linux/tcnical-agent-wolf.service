@@ -1,0 +1,28 @@
+# tcnical Play host agent for Wolf hosts ("host": "wolf" in the config).
+# Runs as root: Wolf's API socket (/var/run/wolf/wolf.sock) is root-only and
+# exposes Docker, so the agent is sandboxed instead of running as a user.
+[Unit]
+Description=tcnical Play host agent (Wolf)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/tcnical-agent/agent.py --config /etc/tcnical-agent/config.json
+Restart=always
+RestartSec=5
+UMask=0077
+StateDirectory=tcnical-agent
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/tcnical-agent /var/run/wolf /run/docker.sock /etc/wolf
+
+[Install]
+WantedBy=multi-user.target
