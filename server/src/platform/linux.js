@@ -1,34 +1,31 @@
 /**
- * Linux desktop hosts: NOT IMPLEMENTED YET. This stub fixes the contract so
- * Linux support can be added without touching the session engine.
+ * Linux desktop hosts (Bazzite / SteamOS-like Game Mode, and other distros with the
+ * same agent): the Linux host agent (tcnical-agent-linux, 1.6.0-linux.1), a Python agent with
+ * the same signed API as agent/agent.ps1. Session work goes through adapters/agent.js;
+ * this class only adds the platform-specific decisions, the same way windows.js does.
  *
- * What a Linux implementation needs (docs/TABLET_HANDHELD.md, "Linux later"):
- *   - a host agent speaking the same signed API as agent/agent.ps1
- *     (/health, /session/prepare, /session/teardown, /sunshine/*, /power/*),
- *     e.g. a systemd service; Sunshine already runs on Linux.
- *   - player accounts: useradd + autologin via the display manager
- *     (GDM AutomaticLogin / SDDM Autologin) instead of Winlogon.
- *   - input profile "tablet": enable the on-screen keyboard for the player
- *     (GNOME: org.gnome.desktop.a11y.applications screen-keyboard-enabled;
- *      KDE Plasma: Maliit / KWin virtual keyboard), report the
- *     'input-profile' capability in /health.
- *   - controllers: Sunshine's uinput gamepads; the user must be in the
- *     `input` group or have a udev rule for /dev/uinput.
- * Until then PCs marked host_os = 'linux' are listed but cannot start sessions.
+ * What the Linux agent does (and does not) do, reported through GET /health:
+ *   - player accounts: one Linux account per website user (create-user), made the
+ *     autologin user on prepare (switch-session), ended on teardown (end-session).
+ *     Root work runs through a single helper with fixed subcommands.
+ *   - pairing, unpairing, close-app and power: same contract as Windows.
+ *   - capabilities: "coop" only. No input profile (tablet/handheld helpers), no OS
+ *     tablet mode, no virtual display, no colour profile. Those fields are never sent
+ *     to a Linux host, so the payload stays what the agent understands.
  */
 import { unavailable } from '../lib/errors.js';
-import { CAP_INPUT_PROFILE, reportedCapabilities } from './constants.js';
+import { CAP_COLOR_PROFILE, CAP_COOP, CAP_INPUT_PROFILE, CAP_TABLET_MODE, reportedCapabilities } from './constants.js';
 
 export class LinuxHostPlatform {
   constructor({ config }) {
     this.config = config;
     this.id = 'linux';
-    this.label = 'Linux desktop (not supported yet)';
-    this.sessionsSupported = false;
+    this.label = 'Linux';
+    this.sessionsSupported = true;
   }
 
   assertSessionsSupported(pc) {
-    throw unavailable('HOST_OS_UNSUPPORTED', `${pc?.name ?? 'This PC'} is a Linux host; sessions on Linux hosts are not supported yet.`);
+    if (!pc) throw unavailable('PC_MISSING', 'PC not found.');
   }
 
   capabilities(health) {
@@ -39,16 +36,30 @@ export class LinuxHostPlatform {
     return this.capabilities(health).includes(CAP_INPUT_PROFILE);
   }
 
-  /** No OS tablet mode on Linux desktops yet (GNOME/KDE have no direct equivalent). */
-  supportsTabletMode() {
-    return false;
+  supportsTabletMode(health) {
+    return this.capabilities(health).includes(CAP_TABLET_MODE);
   }
 
-  coopStatus() {
-    return { supported: false, reason: 'HOST_UNSUPPORTED', maxClients: 1, viewOnly: false };
+  /**
+   * Same rule as Windows: co-op needs the agent's single-client unpair (CAP_COOP) and
+   * Sunshine "Maximum Connected Clients" (channels) of 2+, which the agent reports in
+   * sunshine.maxClients. Sunshine has no per-client input permissions, so view-only
+   * stays off on Linux.
+   */
+  coopStatus(health) {
+    const caps = this.capabilities(health);
+    const maxClients = Math.max(1, Number(health?.sunshine?.maxClients ?? 1) || 1);
+    if (!caps.includes(CAP_COOP)) return { supported: false, reason: 'AGENT_TOO_OLD', maxClients, viewOnly: false };
+    return { supported: true, reason: null, maxClients, viewOnly: false };
   }
 
-  prepareFields() {
+  /**
+   * Only what this agent understands. The colour profile goes out only when the agent
+   * reports CAP_COLOR_PROFILE (it does not today), so a session never sends a field the
+   * host would ignore. Input profile, tablet mode and virtual display are never sent.
+   */
+  prepareFields({ colorProfile, health } = {}) {
+    if (colorProfile && this.capabilities(health).includes(CAP_COLOR_PROFILE)) return { colorProfile };
     return {};
   }
 }

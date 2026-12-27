@@ -183,8 +183,9 @@ test('colour: the agent\'s own answer replaces the portal\'s guess; a bad device
   await t.app.close();
 });
 
-test('colour: Linux hosts never get the field', () => {
+test('colour: Linux hosts get the field only when their agent reports it', () => {
   const p = createPlatforms({ VIRTUAL_DISPLAY: true });
-  assert.deepEqual(p.linux.prepareFields({ colorProfile: { mode: 'hdr' }, health: AGENT_16 }), {});
+  assert.deepEqual(p.linux.prepareFields({ colorProfile: { mode: 'hdr' }, health: { capabilities: ['coop'] } }), {});
+  assert.deepEqual(p.linux.prepareFields({ colorProfile: { mode: 'hdr' }, health: AGENT_16 }), { colorProfile: { mode: 'hdr' } });
   assert.deepEqual(p.windows.prepareFields({ colorProfile: { mode: 'hdr' }, health: { capabilities: [] } }), { virtualDisplay: { modes: [] } });
 });

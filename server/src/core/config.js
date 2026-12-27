@@ -197,7 +197,7 @@ export const configSchema = z.object({
   // ---- Booking / session engine -----------------------------------------
   BOOKING_SLOT_MINUTES: int(30, 5, 240),
   BOOKING_MIN_MINUTES: int(30, 5, 1440),
-  BOOKING_MAX_MINUTES: int(240, 15, 1440),
+  BOOKING_MAX_MINUTES: int(720, 15, 1440),
   BOOKING_MAX_ADVANCE_DAYS: int(14, 0, 365),
   BOOKING_NO_SHOW_GRACE_MINUTES: int(15, 0, 240),
   BOOKING_MAX_ACTIVE_PER_USER: int(3, 1, 50),

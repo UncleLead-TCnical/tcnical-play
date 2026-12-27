@@ -50,6 +50,8 @@ web half in `web/src/plugins/index.js` (Phase 3). Add its id to
 | `onBookingUpcoming` | notify | `bookingLeadMinutes` before start |
 | `beforeSessionStart` | **guard** | before network access is provisioned |
 | `onSessionStart` | notify | session active (peer, firewall, agent ready) |
+| `beforeSessionExtend` | guard | a player adds time to a live session |
+| `onSessionExtended` | notify | time was added |
 | `onSessionWarning` | notify | each `SESSION_WARNING_MINUTES` threshold |
 | `onSessionExpire` | notify | time ran out (or quota cut it), before revocation |
 | `onSessionEnd` | notify | revocation finished, any reason |

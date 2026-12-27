@@ -172,3 +172,87 @@ test('quota: admin policies, exemption, stats and rollup', async () => {
   assert.equal(reset.json().custom, false);
   await t.app.close();
 });
+
+test('add time: moves session and booking, restarts warnings, respects limits, bookings and roles', async () => {
+  const { t, admin, kid, pc } = await setup({
+    env: { BOOKING_MAX_MINUTES: '240' },
+    pluginEnv: { PLUGIN_PLAYTIME_QUOTA_DEFAULT_DAILY_MINUTES: '', PLUGIN_PLAYTIME_QUOTA_DEFAULT_WEEKLY_MINUTES: '' },
+  });
+  const slot = 30 * MIN;
+  t.clock.advance(Math.ceil(t.clock.t / slot) * slot - t.clock.t); // start on the slot grid
+  const { session } = (await kid.req('POST', '/api/sessions/connect-now', { pcId: pc.id, minutes: 60 })).json();
+  await t.services.sessions.whenProvisioned(session.id);
+  const url = `/api/sessions/${session.id}/extend`;
+  const end = session.endsAt;
+  const peers = t.opnsense.peers.size;
+
+  t.clock.advance(end - t.clock.t - 4 * MIN);
+  await t.services.sessions.sweep();
+  assert.equal(t.db.prepare('SELECT last_warning_minutes AS m FROM sessions WHERE id = ?').get(session.id).m, 5);
+
+  const ok = await kid.req('POST', url, { minutes: 60 });
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(ok.json().session.endsAt, end + HOUR);
+  const row = t.db.prepare('SELECT s.ends_at, s.last_warning_minutes, b.ends_at AS b FROM sessions s JOIN bookings b ON b.id = s.booking_id WHERE s.id = ?').get(session.id);
+  assert.deepEqual({ ...row }, { ends_at: end + HOUR, last_warning_minutes: null, b: end + HOUR });
+
+  // survives the old end, same peer
+  t.clock.advance(10 * MIN);
+  await t.services.sessions.sweep();
+  assert.equal(t.services.sessions.get(session.id).status, 'active');
+  assert.equal(t.opnsense.peers.size, peers);
+
+  // bad steps, strangers, too long
+  assert.equal((await kid.req('POST', url, { minutes: 20 })).statusCode, 400);
+  const other = await signIn(t, 'other@example.com', { name: 'Other' });
+  assert.equal((await other.req('POST', url, { minutes: 30 })).statusCode, 403);
+  const long = await kid.req('POST', url, { minutes: 240 });
+  assert.equal(long.json().error, 'TOO_LONG');
+
+  // the next booking is the wall
+  const at = end + HOUR + slot;
+  const b = await admin.req('POST', '/api/bookings', { pcId: pc.id, startsAt: at, endsAt: at + HOUR });
+  assert.equal(b.statusCode, 201, b.body);
+  assert.equal((await kid.req('GET', `/api/sessions/${session.id}`)).json().session.maxEndsAt, at);
+  const wall = await kid.req('POST', url, { minutes: 60 });
+  assert.equal(wall.statusCode, 409);
+  assert.equal(wall.json().error, 'BOOKING_OVERLAP');
+  assert.equal((await kid.req('POST', url, { minutes: 30 })).statusCode, 200);
+
+  // a member cannot undo an admin's earlier end; an ended session cannot be extended
+  await t.services.sessions.shortenSession(session.id, t.clock.t + 20 * MIN);
+  assert.equal((await kid.req('POST', url, { minutes: 30 })).statusCode, 403);
+  await kid.req('POST', `/api/sessions/${session.id}/disconnect`);
+  assert.equal((await kid.req('POST', url, { minutes: 30 })).json().error, 'SESSION_NOT_ACTIVE');
+  await t.app.close();
+});
+
+test('add time: playtime quota still applies, a bonus makes room', async () => {
+  const { t, admin, kid, pc } = await setup({ pluginEnv: { PLUGIN_PLAYTIME_QUOTA_DEFAULT_DAILY_MINUTES: '60', PLUGIN_PLAYTIME_QUOTA_DEFAULT_WEEKLY_MINUTES: '' } });
+  const { session } = (await kid.req('POST', '/api/sessions/connect-now', { pcId: pc.id, minutes: 60 })).json();
+  await t.services.sessions.whenProvisioned(session.id);
+  const url = `/api/sessions/${session.id}/extend`;
+  const no = await kid.req('POST', url, { minutes: 30 });
+  assert.equal(no.statusCode, 409);
+  assert.equal(no.json().error, 'QUOTA_EXCEEDED');
+  await admin.req('POST', '/api/plugins/playtime-quota/bonuses', { userId: kid.me.user.id, extraMinutes: 60 });
+  const yes = await kid.req('POST', url, { minutes: 30 });
+  assert.equal(yes.statusCode, 200, yes.body);
+  await t.registry.scheduler.runNow('playtime-quota:enforce');
+  assert.equal(t.services.sessions.get(session.id).ends_at, yes.json().session.endsAt);
+  await t.app.close();
+});
+
+test('connect now during your own booking starts that booking', async () => {
+  const { t, kid, pc } = await setup();
+  const slot = 30 * MIN;
+  const at = Math.ceil((t.clock.t + MIN) / slot) * slot;
+  const b = await kid.req('POST', '/api/bookings', { pcId: pc.id, startsAt: at, endsAt: at + HOUR });
+  assert.equal(b.statusCode, 201, b.body);
+  t.clock.advance(at + MIN - t.clock.t);
+  const r = await kid.req('POST', '/api/sessions/connect-now', { pcId: pc.id, minutes: 30 });
+  assert.equal(r.statusCode, 202, r.body);
+  assert.equal(r.json().session.bookingId, b.json().booking.id);
+  assert.equal(r.json().session.endsAt, at + HOUR);
+  await t.app.close();
+});
