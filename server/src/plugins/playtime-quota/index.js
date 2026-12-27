@@ -97,6 +97,20 @@ export default definePlugin({
       if (row) await enforceSession(ctx, row);
     },
 
+    async beforeSessionExtend(ctx, { user, session, endsAt }) {
+      const u = ctx.services.get('quota').usage(user.id);
+      if (u.remainingSeconds === null) return;
+      const cutoff = ctx.now() + u.remainingSeconds * 1000;
+      if (endsAt <= cutoff + 1000) return;
+      const left = Math.max(0, Math.floor((cutoff - session.endsAt) / 60_000));
+      ctx.veto(`That is more than your playtime limit. You can add up to ${left} minutes.`, { code: 'QUOTA_EXCEEDED' });
+    },
+
+    async onSessionExtended(ctx, { session }) {
+      // The warnings already sent were for the old end.
+      ctx.db.prepare('DELETE FROM playtime_quota_warnings WHERE session_id = ?').run(session.id);
+    },
+
     async onSessionEnd(ctx, { session }) {
       const row = ctx.db.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id);
       if (row) ctx.services.get('quota').creditSession(row);

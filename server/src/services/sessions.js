@@ -27,7 +27,7 @@
  * 'ending' -> 'ended' once the network steps are done. Failures schedule a
  * retry with exponential back-off (revocation-retry job).
  */
-import { badRequest, conflict, forbidden, notFound, unavailable, UpstreamError } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, fromSqliteError, notFound, unavailable, UpstreamError } from '../lib/errors.js';
 import { immediate } from '../db/index.js';
 import { firstFreeIp } from '../core/net.js';
 import { decryptSecret, encryptSecret, generatePresharedKey, generateWireGuardKeyPair } from '../core/crypto.js';
@@ -159,6 +159,7 @@ export class SessionService {
       startedAt: s.started_at,
       endsAt: s.ends_at,
       endsAtSource: s.ends_at_source,
+      maxEndsAt: s.status === 'active' ? Math.max(s.ends_at, this.#endLimit(s).at) : null,
       secondsLeft: s.status === 'active' ? Math.max(0, Math.floor((s.ends_at - now) / 1000)) : 0,
       endedAt: s.ended_at,
       endReason: s.end_reason,
@@ -187,6 +188,23 @@ export class SessionService {
         : undefined,
       createdAt: s.created_at,
     };
+  }
+
+  /**
+   * Latest end a live session may be extended to: BOOKING_MAX_MINUTES after the
+   * booking's start, or the next booking of this PC or this player if sooner.
+   * @returns {{ at: number, reason: 'max'|'booking' }}
+   */
+  #endLimit(s) {
+    const booking = this.bookings.get(s.booking_id);
+    const max = booking.starts_at + minutes(this.config.BOOKING_MAX_MINUTES);
+    const next = this.db
+      .prepare(
+        `SELECT MIN(starts_at) AS at FROM bookings
+         WHERE id <> ? AND (pc_id = ? OR user_id = ?) AND status IN ('scheduled','active') AND starts_at >= ? AND ends_at > ?`,
+      )
+      .get(booking.id, s.pc_id, s.user_id, booking.starts_at, this.now()).at;
+    return next !== null && next < max ? { at: next, reason: 'booking' } : { at: max, reason: 'max' };
   }
 
   dto(id, viewer) {
@@ -322,6 +340,18 @@ export class SessionService {
   async connectNow({ user, pcId, durationMinutes, clientProfile, forceTabletMode, deviceProfileId }) {
     if (!user.windows_display_name) {
       throw conflict('NEEDS_DISPLAY_NAME', 'Choose the name for your Windows account before your first session.');
+    }
+    // The user already holds a booking on this PC that can start now: start it
+    // instead of creating an instant booking that would overlap it.
+    const now = this.now();
+    const own = this.db
+      .prepare(
+        "SELECT id FROM bookings WHERE user_id = ? AND pc_id = ? AND status = 'scheduled' AND starts_at <= ? AND ends_at > ? ORDER BY starts_at LIMIT 1",
+      )
+      .get(user.id, Number(pcId), now + minutes(EARLY_START_MINUTES), now);
+    if (own) {
+      const session = await this.start({ bookingId: own.id, user, clientProfile, forceTabletMode, deviceProfileId });
+      return { booking: this.bookings.dto(own.id, user), session };
     }
     const booking = await this.bookings.createInstant({ user, pcId, durationMinutes });
     try {
@@ -515,6 +545,76 @@ export class SessionService {
     this.audit.write({ action: 'session.sunshine_paired', actorUserId: viewer.id, targetType: 'session', targetId: s.id, details: { clientUuid, clientName: s.sunshine_client_name } });
     this.#push(this.get(s.id));
     return this.toDto(this.get(s.id), viewer);
+  }
+
+  /**
+   * Add time to a live session (owner or admin). The connection is not touched:
+   * only the end of the session and its booking move. Never runs past the
+   * maximum length or into another booking; plugins can veto (playtime quota).
+   */
+  async extend(id, actor, addMinutes) {
+    this.#assertOwner(this.getOrThrow(id), actor);
+    const slot = this.config.BOOKING_SLOT_MINUTES;
+    if (!Number.isInteger(addMinutes) || addMinutes <= 0 || addMinutes % slot !== 0) {
+      throw badRequest('INVALID_MINUTES', `Add time in steps of ${slot} minutes.`);
+    }
+    return this.mutex.run(`session:${id}`, async () => {
+      const check = () => {
+        const s = this.get(id);
+        if (!s || s.status !== 'active' || s.ends_at <= this.now()) {
+          throw conflict('SESSION_NOT_ACTIVE', 'You can add time only while the session is running.');
+        }
+        if (s.ends_at_source === 'admin' && actor.role !== 'admin') {
+          throw forbidden('An admin set the end of this session.');
+        }
+        const target = s.ends_at + minutes(addMinutes);
+        const limit = this.#endLimit(s);
+        if (target > limit.at) {
+          const left = Math.max(0, Math.floor((limit.at - s.ends_at) / 60_000));
+          throw limit.reason === 'booking'
+            ? conflict('BOOKING_OVERLAP', `There is another booking after this session. You can add up to ${left} minutes.`)
+            : conflict('TOO_LONG', `A session can last ${this.config.BOOKING_MAX_MINUTES / 60} hours in total. You can add up to ${left} minutes.`);
+        }
+        return { s, target };
+      };
+
+      const first = check();
+      await this.registry.guard('beforeSessionExtend', {
+        session: toSessionSnapshot(first.s),
+        user: toUserSnapshot(this.users.get(first.s.user_id)),
+        pc: toPcSnapshot(this.pcs.getOrThrow(first.s.pc_id), 'in_session'),
+        endsAt: first.target,
+      });
+
+      let done;
+      try {
+        done = immediate(this.db, () => {
+          const cur = check(); // again: the guard is async
+          if (cur.target > first.target) throw conflict('SESSION_CHANGED', 'The session just changed. Please try again.');
+          this.db
+            .prepare('UPDATE bookings SET ends_at = MAX(ends_at, ?), updated_at = ? WHERE id = ?')
+            .run(cur.target, this.now(), cur.s.booking_id);
+          this.#touch(id, { ends_at: cur.target, ends_at_source: 'booking', last_warning_minutes: null });
+          return cur;
+        });
+      } catch (err) {
+        throw fromSqliteError(err) ?? err;
+      }
+
+      const fresh = this.get(id);
+      this.audit.write({
+        action: 'session.extended',
+        actorUserId: actor.id,
+        targetType: 'session',
+        targetId: id,
+        details: { from: done.s.ends_at, to: done.target, minutes: addMinutes },
+      });
+      await this.registry.emit('onSessionExtended', { session: toSessionSnapshot(fresh), previousEndsAt: done.s.ends_at });
+      this.#push(fresh);
+      this.notifier.broadcast('bookings', { reason: 'extended', bookingId: fresh.booking_id, pcId: fresh.pc_id });
+      await this.pcs.refreshStatus(fresh.pc_id, 'session_extended');
+      return this.toDto(this.get(id), actor);
+    });
   }
 
   /** Move the scheduled end earlier (quota or admin). Never extends. */

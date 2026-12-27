@@ -235,7 +235,7 @@ function PcMeta({ pc, tz, now, mine }) {
   return <span>Free now, no bookings ahead.</span>;
 }
 
-const DURATIONS = [30, 60, 90, 120, 180];
+const DURATIONS = [30, 60, 90, 120, 180, 240, 360, 480, 720];
 
 /** Pick a duration and start an instant booking + session (POST /api/sessions/connect-now). */
 export function ConnectNowDialog({ pc, onClose }) {
@@ -303,12 +303,22 @@ export function ConnectNowDialog({ pc, onClose }) {
       }
     >
       <Field label="How long do you want to play?">
-        <Segmented
-          label="Duration"
-          value={minutes}
-          onChange={setMinutes}
-          options={options.map((m) => ({ value: m, label: formatDuration(m * 60) }))}
-        />
+        {options.length > 4 ? (
+          <select className="input" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+            {options.map((m) => (
+              <option key={m} value={m}>
+                {formatDuration(m * 60)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <Segmented
+            label="Duration"
+            value={minutes}
+            onChange={setMinutes}
+            options={options.map((m) => ({ value: m, label: formatDuration(m * 60) }))}
+          />
+        )}
       </Field>
       <div className="kv">
         <dt>Ends at</dt>

@@ -52,6 +52,7 @@ Base URL: `https://play.tcnical.com`. All JSON. Errors always look like
 | GET | `/api/sessions/:id/config` | – | `{ fileName, config, qrSvg, pcIp, peerIp }` (owner, active only, `no-store`) |
 | GET | `/api/sessions/:id/config/download` | – | `tcnical-session-<pc>.conf` attachment |
 | POST | `/api/sessions/:id/pair` | `{ pin: "1234" }` | forwards the Moonlight PIN to Sunshine; `400 PIN_REJECTED`, max 5 attempts |
+| POST | `/api/sessions/:id/extend` | `{ minutes }` (steps of `BOOKING_SLOT_MINUTES`) | adds time to an active session; `409 BOOKING_OVERLAP / TOO_LONG / QUOTA_EXCEEDED / SESSION_NOT_ACTIVE`. `session.maxEndsAt` = latest possible end |
 | POST | `/api/sessions/:id/disconnect` | – | ends the session and revokes access; returns the session (`ended`, or `ending` while a retry is pending) |
 
 | GET | `/api/coop` | – | `{ enabled, items }`: the caller's invitations, requests and participations ([COOP.md](COOP.md)); item: `{ id, sessionId, origin: invite\|request, purpose: gaming\|work, scope, message, status: pending\|approved\|revoking\|ended, endReason, owner: { id, name }, guest: { id, name }, pc: { id, name, ipAddress (guest, approved only) }, sessionEndsAt, peerIp (guest only), paired }` |

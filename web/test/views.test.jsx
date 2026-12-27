@@ -235,3 +235,30 @@ describe('admin console', () => {
     expect(pcBody({ ...form, hostOs: 'linux' }, pc)).toEqual({ name: 'Gaming PC', hostOs: 'linux' });
   });
 });
+
+describe('add time', () => {
+  const base = { id: 11, bookingId: 7, status: 'active', pc: makePc(), configAvailable: false, sunshinePaired: true };
+
+  test('adds an hour, and offers only what fits before the limit', async () => {
+    const endsAt = Date.now() + 3_600_000;
+    const session = { ...base, endsAt, maxEndsAt: endsAt + 2 * 3_600_000 };
+    const api = fakeApi({
+      'GET /api/sessions/:id': () => ({ session }),
+      'POST /api/sessions/:id/extend': (body) => ({ session: { ...session, endsAt: endsAt + body.minutes * 60_000 } }),
+    });
+    renderWithApp(<SessionModal sessionId={11} onClose={() => {}} />, { api });
+    expect(await screen.findByRole('button', { name: '+2 h' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '+1 h' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '+2 h' })).toBeNull());
+    expect(api.calls.find((c) => c.method === 'POST')).toMatchObject({ url: '/api/sessions/11/extend', body: { minutes: 60 } });
+    expect(screen.getByRole('button', { name: '+1 h' })).toBeTruthy();
+  });
+
+  test('says so when no time can be added', async () => {
+    const endsAt = Date.now() + 3_600_000;
+    const api = fakeApi({ 'GET /api/sessions/:id': () => ({ session: { ...base, endsAt, maxEndsAt: endsAt } }) });
+    renderWithApp(<SessionModal sessionId={11} onClose={() => {}} />, { api });
+    expect(await screen.findByText(/No more time can be added/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '+30 min' })).toBeNull();
+  });
+});

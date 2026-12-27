@@ -69,6 +69,13 @@ export default async function sessionRoutes(app, { services }) {
     return { session: await sessions.pair(sid, request.user, pin) };
   });
 
+  // Add time to the running session.
+  app.post('/sessions/:id/extend', { preHandler: requireApproved, config: strict }, async (request) => {
+    const { id: sid } = parse(z.object({ id }), request.params);
+    const { minutes } = parse(z.object({ minutes: z.number().int().min(5).max(1440) }), request.body);
+    return { session: await sessions.extend(sid, request.user, minutes) };
+  });
+
   app.post('/sessions/:id/disconnect', { preHandler: requireApproved }, async (request) => {
     const { id: sid } = parse(z.object({ id }), request.params);
     const s = sessions.getOrThrow(sid);

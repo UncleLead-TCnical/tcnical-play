@@ -5,7 +5,7 @@
  *
  * API: GET /api/sessions/:id, GET /api/sessions/:id/config,
  *      GET /api/sessions/:id/config/download, POST /api/sessions/:id/pair,
- *      POST /api/sessions/:id/disconnect. Updates over SSE (session, session_progress).
+ *      POST /api/sessions/:id/extend, POST /api/sessions/:id/disconnect. Updates over SSE (session, session_progress).
  */
 import { useEffect, useState } from 'react';
 import { useApp, usePluginSlot, useToast } from '../AppContext.jsx';
@@ -14,7 +14,7 @@ import { Alert, Button, ConfirmDialog, CopyButton, Field, LoadingBlock, Modal, P
 import Icon from '../components/Icon.jsx';
 import { useEvent, useNow } from '../lib/hooks.js';
 import { END_REASONS, PROVISION_STEPS, sessionStatus } from '../lib/status.js';
-import { formatClock, formatTime } from '../lib/time.js';
+import { formatClock, formatDuration, formatTime, MINUTE } from '../lib/time.js';
 import { useVpnDevice, VpnToggle } from '../components/Vpn.jsx';
 import { useUiProfile } from '../UiProfileContext.jsx';
 import { CoopOwnerPanel } from '../components/Coop.jsx';
@@ -127,6 +127,48 @@ function Provisioning({ session, step }) {
   );
 }
 
+const ADD_MINUTES = [30, 60, 120];
+
+/** "+30 min / +1 h / +2 h": moves the end of the running session, without a disconnect. */
+function AddTime({ session, onChange }) {
+  const { api, tz } = useApp();
+  const toast = useToast();
+  const [busy, setBusy] = useState(null);
+  const maxEndsAt = session.maxEndsAt ?? Infinity;
+  const options = ADD_MINUTES.filter((m) => session.endsAt + m * MINUTE <= maxEndsAt);
+
+  async function add(minutes) {
+    globalThis.navigator?.vibrate?.(15);
+    setBusy(minutes);
+    try {
+      const res = await api.post(`/api/sessions/${session.id}/extend`, { minutes });
+      onChange(res.session);
+      toast.success(`+${formatDuration(minutes * 60)} added`, `Your session now ends at ${formatTime(res.session.endsAt, tz)}.`);
+    } catch (err) {
+      toast.error(err, 'Could not add time');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="stack tight" role="group" aria-label="Add time">
+      <span className="small muted">Add time</span>
+      {options.length ? (
+        <div className="row">
+          {options.map((m) => (
+            <Button key={m} onClick={() => add(m)} loading={busy === m} disabled={busy !== null}>
+              +{formatDuration(m * 60)}
+            </Button>
+          ))}
+        </div>
+      ) : (
+        <span className="small">No more time can be added: the session is at its longest, or another booking follows.</span>
+      )}
+    </div>
+  );
+}
+
 function ActiveSession({ session, onChange, onEnded }) {
   const vpnDevice = useVpnDevice();
   const ui = useUiProfile();
@@ -201,7 +243,7 @@ function ActiveSession({ session, onChange, onEnded }) {
     <div className="stack">
       {secondsLeft <= warnAt ? (
         <Alert kind="warning" title={`${Math.ceil(secondsLeft / 60)} minutes left`}>
-          Save your game now. Access is revoked automatically when the time is up.
+          Save your game or add time. Access is revoked automatically when the time is up.
         </Alert>
       ) : null}
 
@@ -233,6 +275,8 @@ function ActiveSession({ session, onChange, onEnded }) {
               Disconnect
             </Button>
           </div>
+
+          <AddTime session={session} onChange={onChange} />
 
           <dl className="kv">
             <dt>Ends at</dt>

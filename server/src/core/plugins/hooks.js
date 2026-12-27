@@ -128,6 +128,16 @@ export const HOOKS = Object.freeze({
       'A session moved to `active`: WireGuard peer exists, OPNsense alias allows the peer to reach its PC, agent prepared the Windows account.',
     payload: '{ session: SessionSnapshot, user: UserSnapshot, pc: PcSnapshot, booking: BookingSnapshot }',
   },
+  beforeSessionExtend: {
+    kind: HookKind.GUARD,
+    description: 'Veto adding time to a live session (e.g. not enough playtime left). `endsAt` is the wanted new end.',
+    payload: '{ session: SessionSnapshot, user: UserSnapshot, pc: PcSnapshot, endsAt: number }',
+  },
+  onSessionExtended: {
+    kind: HookKind.NOTIFY,
+    description: 'Time was added to a live session. `session.endsAt` is the new end.',
+    payload: '{ session: SessionSnapshot, previousEndsAt: number }',
+  },
   onSessionWarning: {
     kind: HookKind.NOTIFY,
     description: 'Fired for each SESSION_WARNING_MINUTES threshold (default 10, 5, 1 minutes left).',

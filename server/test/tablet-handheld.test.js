@@ -86,15 +86,16 @@ test('TABLET_HANDHELD_MODE=off ignores client profiles and never sends helpers',
   await t.app.close();
 });
 
-test('Linux hosts are listed but refuse sessions before anything is provisioned', async () => {
+test('Linux hosts run sessions, without the Windows-only tablet fields', async () => {
   const { t, admin, pc, kid } = await setup({}, { hostOs: 'linux' });
   assert.equal(pc.hostOs, 'linux');
   const { res } = await connect(t, kid, pc, { clientProfile: 'tablet' });
-  assert.equal(res.statusCode, 503, res.body);
-  assert.equal(res.json().error, 'HOST_OS_UNSUPPORTED');
-  assert.equal(t.opnsense.peers.size, 0);
-  assert.equal(prepareCalls(t).length, 0);
-  assert.equal(t.db.prepare("SELECT count(*) AS n FROM bookings WHERE status = 'scheduled'").get().n, 0, 'instant booking released');
+  assert.equal(res.statusCode, 202, res.body);
+  await t.services.sessions.whenProvisioned(res.json().session.id);
+  assert.equal(t.services.sessions.get(res.json().session.id).status, 'active');
+  assert.equal(prepareCalls(t).length, 1);
+  assert.equal('inputProfile' in prepareCalls(t)[0], false);
+  assert.equal('tabletMode' in prepareCalls(t)[0], false);
 
   const toWindows = await admin.req('PATCH', `/api/admin/pcs/${pc.id}`, { hostOs: 'windows' });
   assert.equal(toWindows.statusCode, 200, toWindows.body);
@@ -117,7 +118,7 @@ test('platform layer: selection, capabilities and prepare fields', () => {
   assert.deepEqual(on.linux.prepareFields({ inputProfile: 'tablet' }), {});
   assert.equal(on.windows.supportsInputProfile({ capabilities: [CAP_INPUT_PROFILE] }), true);
   assert.equal(on.windows.supportsInputProfile({ ok: true }), false, 'agent 1.0 reports no capabilities');
-  assert.throws(() => on.linux.assertSessionsSupported({ name: 'Den PC' }), /Linux host/);
+  assert.doesNotThrow(() => on.linux.assertSessionsSupported({ name: 'Den PC' }));
   assert.equal(normalizeInputProfile('tablet'), 'tablet');
   assert.equal(normalizeInputProfile('TABLET'), null);
   assert.throws(() => loadConfig({ env: validEnv({ TABLET_HANDHELD_MODE: 'always' }) }));
@@ -209,7 +210,8 @@ test('platform layer: tablet mode capability and prepare fields', () => {
   assert.deepEqual(on.linux.prepareFields({ tabletMode: true }), {});
   assert.equal(on.windows.supportsTabletMode({ capabilities: [CAP_INPUT_PROFILE, CAP_TABLET_MODE] }), true);
   assert.equal(on.windows.supportsTabletMode({ capabilities: [CAP_INPUT_PROFILE] }), false, 'agent 1.1 cannot force it');
-  assert.equal(on.linux.supportsTabletMode({ capabilities: [CAP_TABLET_MODE] }), false);
+  assert.equal(on.linux.supportsTabletMode({ capabilities: [CAP_TABLET_MODE] }), true);
+  assert.equal(on.linux.supportsTabletMode({ capabilities: ['coop'] }), false);
 });
 
 test('agent adapter sends tabletMode only when true', async () => {
